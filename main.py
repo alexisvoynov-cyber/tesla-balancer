@@ -1,5 +1,7 @@
 import threading
 import time
+import json
+import os
 import requests
 from datetime import datetime
 import flet as ft
@@ -11,20 +13,41 @@ class TeslaBalancerApp:
         self.page.theme_mode = ft.ThemeMode.DARK
         self.page.padding = 20
         self.running = False
-        self.mode = "idle"  # idle, rising (рост до 208В), lowering (сброс до 210В)
+        self.mode = "idle"
+
+        # Путь в постоянное хранилище Android (не стирается при перезапуске)
+        storage_dir = os.environ.get("FLET_APP_STORAGE_DATA", ".")
+        self.config_path = os.path.join(storage_dir, "tesla_profiles.json")
+        self.config = self.load_config()
+
+        last_vin = self.config.get("last_vin", "")
+        profiles = self.config.get("profiles", {})
+        last_token = profiles.get(last_vin, "")
 
         self.token_input = ft.TextField(
             label="Tessie Access Token",
             password=True,
             can_reveal_password=True,
+            value=last_token,
+            expand=True
         )
         self.vin_input = ft.TextField(
             label="VIN автомобиля",
+            value=last_vin,
+            expand=True
         )
-        self.min_v_input = ft.TextField(label="Мин. В", value="208", expand=True)
-        self.max_v_input = ft.TextField(label="Макс. В", value="210", expand=True)
-        self.max_a_input = ft.TextField(label="Макс. А", value="32", expand=True)
-        self.delay_input = ft.TextField(label="Шаг (с)", value="10", expand=True)
+
+        # Кнопка выбора ранее сохранённых VIN и токенов
+        self.saved_menu = ft.PopupMenuButton(
+            icon=ft.Icons.ARROW_DROP_DOWN,
+            tooltip="Выбрать сохранённый VIN / Token",
+            items=self.build_profile_menu_items()
+        )
+
+        self.min_v_input = ft.TextField(label="Мин. В", value=self.config.get("min_v", "208"), expand=True)
+        self.max_v_input = ft.TextField(label="Макс. В", value=self.config.get("max_v", "210"), expand=True)
+        self.max_a_input = ft.TextField(label="Макс. А", value=self.config.get("max_a", "32"), expand=True)
+        self.delay_input = ft.TextField(label="Шаг (с)", value=self.config.get("delay", "10"), expand=True)
 
         # Статус-бар аккумулятора с вписанными данными
         self.battery_bar = ft.ProgressBar(
@@ -57,7 +80,7 @@ class TeslaBalancerApp:
         self.log_view = ft.ListView(expand=True, spacing=5, auto_scroll=True)
         
         self.toggle_btn = ft.Button(
-            content="ЗАПУСТИТЬ БАЛАНСИРОВКУ",
+            content="ВКЛЮЧИТЬ ЗАЩИТУ ПО ТОКУ",
             icon=ft.Icons.PLAY_ARROW,
             bgcolor=ft.Colors.GREEN_700,
             color=ft.Colors.WHITE,
@@ -69,7 +92,7 @@ class TeslaBalancerApp:
         self.page.add(
             ft.Text("Tesla Балансировщик (S24)", size=22, weight=ft.FontWeight.BOLD),
             self.token_input,
-            self.vin_input,
+            ft.Row([self.vin_input, self.saved_menu], spacing=4),
             ft.Row([self.min_v_input, self.max_v_input, self.max_a_input, self.delay_input], spacing=8),
             ft.Divider(),
             self.battery_stack,
@@ -78,6 +101,57 @@ class TeslaBalancerApp:
             ft.Text("Журнал работы:", size=14, color=ft.Colors.GREY_400),
             ft.Container(content=self.log_view, bgcolor=ft.Colors.GREY_900, border_radius=8, padding=10, expand=True)
         )
+
+    def load_config(self):
+        try:
+            if os.path.exists(self.config_path):
+                with open(self.config_path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+        except Exception:
+            pass
+        return {"last_vin": "", "profiles": {}, "min_v": "208", "max_v": "210", "max_a": "32", "delay": "10"}
+
+    def save_config(self):
+        try:
+            vin = self.vin_input.value.strip().upper()
+            token = self.token_input.value.strip()
+            profiles = self.config.get("profiles", {})
+            if vin and token:
+                profiles[vin] = token
+            self.config = {
+                "last_vin": vin,
+                "profiles": profiles,
+                "min_v": self.min_v_input.value.strip() or "208",
+                "max_v": self.max_v_input.value.strip() or "210",
+                "max_a": self.max_a_input.value.strip() or "32",
+                "delay": self.delay_input.value.strip() or "10",
+            }
+            with open(self.config_path, "w", encoding="utf-8") as f:
+                json.dump(self.config, f, ensure_ascii=False)
+            self.saved_menu.items = self.build_profile_menu_items()
+        except Exception:
+            pass
+
+    def build_profile_menu_items(self):
+        profiles = self.config.get("profiles", {})
+        if not profiles:
+            return [ft.PopupMenuItem(content="Нет сохранённых авто")]
+        items = []
+        for saved_vin, saved_token in profiles.items():
+            short_tok = saved_token[:6] + "..." if len(saved_token) > 6 else "***"
+            items.append(
+                ft.PopupMenuItem(
+                    content=f"{saved_vin} ({short_tok})",
+                    on_click=lambda e, v=saved_vin, t=saved_token: self.select_profile(v, t)
+                )
+            )
+        return items
+
+    def select_profile(self, vin, token):
+        self.vin_input.value = vin
+        self.token_input.value = token
+        self.add_log(f"Выбран сохранённый профиль: {vin}")
+        self.page.update()
 
     def format_time(self, hours_float):
         if not hours_float or hours_float <= 0:
@@ -123,6 +197,7 @@ class TeslaBalancerApp:
                 delay_sec = 10
                 self.delay_input.value = "10"
 
+            self.save_config()
             self.running = True
             self.mode = "idle"
             self.toggle_btn.content = "ОСТАНОВИТЬ"
@@ -136,7 +211,7 @@ class TeslaBalancerApp:
         else:
             self.running = False
             self.mode = "idle"
-            self.toggle_btn.content = "ЗАПУСТИТЬ БАЛАНСИРОВКУ"
+            self.toggle_btn.content = "ВКЛЮЧИТЬ ЗАЩИТУ ПО ТОКУ"
             self.toggle_btn.icon = ft.Icons.PLAY_ARROW
             self.toggle_btn.bgcolor = ft.Colors.GREEN_700
             self.status_text.value = "Статус: Остановлено"
@@ -146,8 +221,8 @@ class TeslaBalancerApp:
     def worker_loop(self):
         token = self.token_input.value.strip()
         vin = self.vin_input.value.strip().upper()
-        low_v = int(self.min_v_input.value)   # 208 В
-        high_v = int(self.max_v_input.value)  # 210 В
+        low_v = int(self.min_v_input.value)
+        high_v = int(self.max_v_input.value)
         max_a_limit = int(self.max_a_input.value)
         
         try:
@@ -179,46 +254,3 @@ class TeslaBalancerApp:
                     car_max = state.get("charge_current_request_max", max_a_limit)
                     eff_max = min(max_a_limit, car_max)
 
-                    self.update_battery_bar(bat_level, time_left, v, cur_a, status)
-
-                    if v < low_v:
-                        self.mode = "lowering"
-                    elif v >= high_v and self.mode != "lowering":
-                        self.mode = "rising"
-
-                    if self.mode == "lowering":
-                        if v >= high_v:
-                            self.mode = "idle"
-                            self.add_log(f"Цель {high_v}В достигнута ({v}В). Держим {cur_a}А")
-                        elif cur_a > 5:
-                            new_a = cur_a - 1
-                            requests.post(cmd_url, headers=headers, params={"amps": new_a}, timeout=10)
-                            self.add_log(f"{v}В < {high_v}В (сброс) -> Ток -1А ({new_a}А)")
-                        else:
-                            self.add_log(f"Мин. ток 5А, напряжение {v}В")
-
-                    elif self.mode == "rising":
-                        if v <= low_v:
-                            self.mode = "idle"
-                            self.add_log(f"Достигнут порог {low_v}В ({v}В). Держим {cur_a}А")
-                        elif cur_a < eff_max:
-                            new_a = cur_a + 1
-                            requests.post(cmd_url, headers=headers, params={"amps": new_a}, timeout=10)
-                            self.add_log(f"{v}В > {low_v}В (рост) -> Ток +1А ({new_a}А)")
-                        else:
-                            self.mode = "idle"
-                            self.add_log(f"Макс. ток {eff_max}А, напряжение {v}В")
-
-                    else:
-                        self.add_log(f"Удержание: {v}В, ток {cur_a}А")
-
-                self.page.update()
-            except Exception as ex:
-                self.add_log(f"Сбой: {str(ex)[:60]}")
-
-            for _ in range(delay_sec):
-                if not self.running:
-                    break
-                time.sleep(1)
-
-ft.run(TeslaBalancerApp)
