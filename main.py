@@ -12,16 +12,13 @@ class TeslaBalancerApp:
         self.page.padding = 20
         self.running = False
 
-        # Поля ввода (сохраняются в память телефона)
         self.token_input = ft.TextField(
             label="Tessie Access Token",
             password=True,
             can_reveal_password=True,
-            value=self.page.client_storage.get("token") or ""
         )
         self.vin_input = ft.TextField(
             label="VIN автомобиля",
-            value=self.page.client_storage.get("vin") or ""
         )
         self.min_v_input = ft.TextField(label="Мин. В (<)", value="207", width=100)
         self.max_v_input = ft.TextField(label="Макс. В (>)", value="211", width=100)
@@ -67,9 +64,6 @@ class TeslaBalancerApp:
             if not self.token_input.value or not self.vin_input.value:
                 self.add_log("Ошибка: заполните Token и VIN!")
                 return
-            # Сохраняем данные на S24
-            self.page.client_storage.set("token", self.token_input.value.strip())
-            self.page.client_storage.set("vin", self.vin_input.value.strip())
             
             self.running = True
             self.toggle_btn.text = "ОСТАНОВИТЬ"
@@ -129,10 +123,9 @@ class TeslaBalancerApp:
             except Exception as ex:
                 self.add_log(f"Сбой: {str(ex)[:40]}")
 
-            # Пауза 10 секунд с проверкой кнопки стоп каждую секунду
             for _ in range(10):
                 if not self.running:
                     break
                 time.sleep(1)
 
-ft.app(target=TeslaBalancerApp)
+ft.run(TeslaBalancerApp)
