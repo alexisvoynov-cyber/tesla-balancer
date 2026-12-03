@@ -29,8 +29,8 @@ class TeslaBalancerApp:
         
         self.log_view = ft.ListView(expand=True, spacing=5, auto_scroll=True)
         
-        self.toggle_btn = ft.ElevatedButton(
-            text="ЗАПУСТИТЬ БАЛАНСИРОВКУ",
+        self.toggle_btn = ft.Button(
+            content="ЗАПУСТИТЬ БАЛАНСИРОВКУ",
             icon=ft.Icons.PLAY_ARROW,
             bgcolor=ft.Colors.GREEN_700,
             color=ft.Colors.WHITE,
@@ -66,7 +66,7 @@ class TeslaBalancerApp:
                 return
             
             self.running = True
-            self.toggle_btn.text = "ОСТАНОВИТЬ"
+            self.toggle_btn.content = "ОСТАНОВИТЬ"
             self.toggle_btn.icon = ft.Icons.STOP
             self.toggle_btn.bgcolor = ft.Colors.RED_700
             self.status_text.value = "Статус: Работает (пауза 10с)"
@@ -76,7 +76,7 @@ class TeslaBalancerApp:
             threading.Thread(target=self.worker_loop, daemon=True).start()
         else:
             self.running = False
-            self.toggle_btn.text = "ЗАПУСТИТЬ БАЛАНСИРОВКУ"
+            self.toggle_btn.content = "ЗАПУСТИТЬ БАЛАНСИРОВКУ"
             self.toggle_btn.icon = ft.Icons.PLAY_ARROW
             self.toggle_btn.bgcolor = ft.Colors.GREEN_700
             self.status_text.value = "Статус: Остановлено"
