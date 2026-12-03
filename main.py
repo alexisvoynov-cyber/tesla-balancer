@@ -90,10 +90,10 @@ class TeslaBalancerApp:
         max_v = int(self.max_v_input.value)
         max_a_limit = int(self.max_a_input.value)
         
-        base_url = "https://tessie.com"
-        state_url = base_url + "/" + vin + "/state"
-        cmd_url = base_url + "/" + vin + "/command/set_charging_amps"
-        headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
+        host = "https://" + "api." + "tessie.com"
+        state_url = f"{host}/{vin}/state"
+        cmd_url = f"{host}/{vin}/command/set_charging_amps"
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
 
         while self.running:
             try:
