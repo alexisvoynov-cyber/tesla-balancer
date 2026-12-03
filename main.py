@@ -13,9 +13,9 @@ class TeslaBalancerApp:
         self.page.theme_mode = ft.ThemeMode.DARK
         self.page.padding = 20
         self.running = False
-        self.mode = "idle"
+        self.mode = "idle"  # idle, rising (рост до 208В), lowering (сброс до 210В)
 
-        # Путь в постоянное хранилище Android (не стирается при перезапуске)
+        # Путь в постоянное хранилище Android (сохраняется между запусками)
         storage_dir = os.environ.get("FLET_APP_STORAGE_DATA", ".")
         self.config_path = os.path.join(storage_dir, "tesla_profiles.json")
         self.config = self.load_config()
@@ -37,7 +37,7 @@ class TeslaBalancerApp:
             expand=True
         )
 
-        # Кнопка выбора ранее сохранённых VIN и токенов
+        # Кнопка выбора ранее сохранённых VIN и Token
         self.saved_menu = ft.PopupMenuButton(
             icon=ft.Icons.ARROW_DROP_DOWN,
             tooltip="Выбрать сохранённый VIN / Token",
@@ -49,7 +49,7 @@ class TeslaBalancerApp:
         self.max_a_input = ft.TextField(label="Макс. А", value=self.config.get("max_a", "32"), expand=True)
         self.delay_input = ft.TextField(label="Шаг (с)", value=self.config.get("delay", "10"), expand=True)
 
-        # Статус-бар аккумулятора с вписанными данными
+        # Статус-бар аккумулятора с вписанными процентом, временем, напряжением и током
         self.battery_bar = ft.ProgressBar(
             value=0.0,
             height=42,
@@ -58,7 +58,7 @@ class TeslaBalancerApp:
             border_radius=8
         )
         self.battery_text = ft.Text(
-            "Батарея: — % | Осталось: — | — В • — А",
+            "Батарея: — % | Ост: — | — В • — А",
             size=13,
             weight=ft.FontWeight.BOLD,
             color=ft.Colors.WHITE
@@ -221,8 +221,8 @@ class TeslaBalancerApp:
     def worker_loop(self):
         token = self.token_input.value.strip()
         vin = self.vin_input.value.strip().upper()
-        low_v = int(self.min_v_input.value)
-        high_v = int(self.max_v_input.value)
+        low_v = int(self.min_v_input.value)   # 208 В
+        high_v = int(self.max_v_input.value)  # 210 В
         max_a_limit = int(self.max_a_input.value)
         
         try:
@@ -252,5 +252,3 @@ class TeslaBalancerApp:
                     v = state.get("charger_voltage", 0)
                     cur_a = state.get("charge_current_request", 5)
                     car_max = state.get("charge_current_request_max", max_a_limit)
-                    eff_max = min(max_a_limit, car_max)
-
