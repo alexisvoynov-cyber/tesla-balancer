@@ -1,0 +1,9 @@
+[project]
+name = "tesla-balancer"
+version = "1.0.0"
+description = "Tesla Voltage Balancer"
+requires-python = ">=3.10"
+dependencies = [
+    "flet",
+    "requests",
+]
