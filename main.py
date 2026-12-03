@@ -85,15 +85,19 @@ class TeslaBalancerApp:
 
     def worker_loop(self):
         token = self.token_input.value.strip()
-        vin = self.vin_input.value.strip()
+        vin = self.vin_input.value.strip().upper()
         min_v = int(self.min_v_input.value)
         max_v = int(self.max_v_input.value)
         max_a_limit = int(self.max_a_input.value)
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        
+        base_url = "https://tessie.com"
+        state_url = base_url + "/" + vin + "/state"
+        cmd_url = base_url + "/" + vin + "/command/set_charging_amps"
+        headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
 
         while self.running:
             try:
-                res = requests.get(f"https://tessie.com{vin}/state", headers=headers, timeout=10)
+                res = requests.get(state_url, headers=headers, timeout=10)
                 res.raise_for_status()
                 state = res.json().get("charge_state", {})
                 status = state.get("charging_state")
@@ -111,17 +115,17 @@ class TeslaBalancerApp:
 
                     if v > max_v and cur_a < eff_max:
                         new_a = cur_a + 1
-                        requests.post(f"https://tessie.com{vin}/command/set_charging_amps", headers=headers, params={"amps": new_a}, timeout=10)
+                        requests.post(cmd_url, headers=headers, params={"amps": new_a}, timeout=10)
                         self.add_log(f"{v}В > {max_v}В -> Ток +1А ({new_a}А)")
                     elif v < min_v and cur_a > 5:
                         new_a = cur_a - 1
-                        requests.post(f"https://tessie.com{vin}/command/set_charging_amps", headers=headers, params={"amps": new_a}, timeout=10)
+                        requests.post(cmd_url, headers=headers, params={"amps": new_a}, timeout=10)
                         self.add_log(f"{v}В < {min_v}В -> Ток -1А ({new_a}А)")
                     else:
                         self.add_log(f"Норма: {v}В, ток {cur_a}А")
                 self.page.update()
             except Exception as ex:
-                self.add_log(f"Сбой: {str(ex)[:40]}")
+                self.add_log(f"Сбой: {str(ex)[:60]}")
 
             for _ in range(10):
                 if not self.running:
