@@ -49,7 +49,7 @@ class TeslaBalancerApp:
             self.voltage_text,
             self.toggle_btn,
             ft.Text("Журнал работы:", size=14, color=ft.Colors.GREY_400),
-            ft.Container(content=self.log_view, border=ft.border.all(1, ft.Colors.GREY_800), border_radius=8, padding=10, expand=True)
+            ft.Container(content=self.log_view, bgcolor=ft.Colors.GREY_900, border_radius=8, padding=10, expand=True)
         )
 
     def add_log(self, msg):
