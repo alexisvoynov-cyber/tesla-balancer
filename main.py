@@ -1,4 +1,4 @@
-import threading, time, json, requests
+import threading, time, json, os, tempfile, requests
 from datetime import datetime
 import flet as ft
 
@@ -12,6 +12,10 @@ class TeslaBalancerApp:
         self.running = False
         self.init_13a_done = False
         self.profiles = {}
+
+        # Путь к системной папке приложения Android (определяется автоматически)
+        app_dir = os.path.dirname(tempfile.gettempdir())
+        self.db_file = os.path.join(app_dir, "tesla_profiles.json")
 
         logo = ft.Container(content=ft.Text("T", size=26, weight=ft.FontWeight.W_900, color=ft.Colors.WHITE), width=46, height=46, bgcolor="#E82127", border_radius=12, alignment=ft.Alignment(0, 0))
         header = ft.Row([logo, ft.Column([ft.Text("T E S L A", size=20, weight=ft.FontWeight.BOLD), ft.Text("ЗАЩИТА ЗАРЯДКИ ПО ТОКУ", size=11, weight=ft.FontWeight.BOLD, color="#E82127")], spacing=1)], spacing=12)
@@ -35,7 +39,7 @@ class TeslaBalancerApp:
         card2 = ft.Container(content=ft.Column([self.status_text, self.voltage_text, self.toggle_btn], spacing=8), bgcolor="#16181F", border_radius=14, padding=12)
 
         self.page.add(header, card1, card2, ft.Text("ЖУРНАЛ РАБОТЫ", size=11, weight=ft.FontWeight.BOLD, color="#9CA3AF"), ft.Container(content=self.log_view, bgcolor="#16181F", border_radius=14, padding=10, expand=True))
-        self.page.run_task(self.load_cfg)
+        self.load_from_disk()
 
     def refresh_menu(self):
         if not self.profiles:
@@ -48,42 +52,54 @@ class TeslaBalancerApp:
 
     def pick_profile(self, v, t):
         self.vin_input.value, self.token_input.value = v, t
-        self.add_log(f"Выбран профиль: {v}")
+        self.add_log(f"Загружен профиль: {v}")
         self.page.update()
 
-    async def load_cfg(self):
+    def load_from_disk(self):
         try:
-            sp = self.page.shared_preferences
-            raw = await sp.get("profiles_json")
-            if raw:
-                self.profiles = json.loads(raw)
+            if os.path.exists(self.db_file):
+                with open(self.db_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.profiles = data.get("profiles", {})
                 self.refresh_menu()
-            for k, f in [("t", self.token_input), ("v", self.vin_input), ("mv", self.min_v_input), ("sa", self.start_a_input), ("ma", self.max_a_input), ("dl", self.delay_input)]:
-                val = await sp.get(k)
-                if val: f.value = val
-            self.page.update()
-        except Exception: pass
+                if data.get("t"): self.token_input.value = data["t"]
+                if data.get("v"): self.vin_input.value = data["v"]
+                if data.get("mv"): self.min_v_input.value = data["mv"]
+                if data.get("sa"): self.start_a_input.value = data["sa"]
+                if data.get("ma"): self.max_a_input.value = data["ma"]
+                if data.get("dl"): self.delay_input.value = data["dl"]
+                self.page.update()
+        except Exception as ex:
+            self.add_log(f"Чтение памяти: {str(ex)[:40]}")
 
-    async def save_cfg(self):
+    def save_to_disk(self, notify=False):
         try:
-            sp = self.page.shared_preferences
             t, v = self.token_input.value.strip(), self.vin_input.value.strip().upper()
             if t and v:
                 self.profiles[v] = t
-                await sp.set("profiles_json", json.dumps(self.profiles))
                 self.refresh_menu()
-            await sp.set("t", t)
-            await sp.set("v", v)
-            await sp.set("mv", self.min_v_input.value.strip())
-            await sp.set("sa", self.start_a_input.value.strip())
-            await sp.set("ma", self.max_a_input.value.strip())
-            await sp.set("dl", self.delay_input.value.strip())
+            data = {
+                "profiles": self.profiles,
+                "t": t, "v": v,
+                "mv": self.min_v_input.value.strip(),
+                "sa": self.start_a_input.value.strip(),
+                "ma": self.max_a_input.value.strip(),
+                "dl": self.delay_input.value.strip(),
+            }
+            os.makedirs(os.path.dirname(self.db_file), exist_ok=True)
+            with open(self.db_file, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            if notify:
+                self.add_log(f"Сохранено в память ({len(self.profiles)} авто)")
             self.page.update()
-        except Exception: pass
+        except Exception as ex:
+            self.add_log(f"Ошибка записи: {str(ex)[:45]}")
 
     def on_save(self, e):
-        self.page.run_task(self.save_cfg)
-        self.add_log("Профиль и настройки сохранены!")
+        if not self.token_input.value.strip() or not self.vin_input.value.strip():
+            self.add_log("Введите Token и VIN перед сохранением!")
+            return
+        self.save_to_disk(notify=True)
 
     def add_log(self, msg):
         now = datetime.now().strftime("%H:%M:%S")
@@ -98,7 +114,7 @@ class TeslaBalancerApp:
                 return
             try: delay = max(3, int(self.delay_input.value))
             except ValueError: delay, self.delay_input.value = 10, "10"
-            self.page.run_task(self.save_cfg)
+            self.save_to_disk(notify=False)
             self.running, self.init_13a_done = True, False
             self.toggle_btn.content, self.toggle_btn.icon, self.toggle_btn.bgcolor = "ОТКЛЮЧИТЬ ЗАЩИТУ", ft.Icons.STOP, "#374151"
             self.status_text.value, self.status_text.color = f"Статус: Защита активна (шаг {delay}с)", "#22C55E"
@@ -149,17 +165,16 @@ class TeslaBalancerApp:
                         else: self.add_log(f"Макс. ток {eff_max}А ({v}В)")
                     elif v == min_v - 1:
                         self.add_log(f"Порог {v}В: рост остановлен ({cur_a}А)")
-                    else:
-                        if cur_a > 5:
-                            na = cur_a - 1
-                            requests.post(c_url, headers=hdr, params={"amps": na}, timeout=10)
-                            self.add_log(f"Просадка {v}В -> Ток -1А ({na}А)")
-                        else: self.add_log(f"Мин. ток 5А ({v}В)")
-                self.page.update()
-            except Exception as ex:
-                self.add_log(f"Сбой: {str(ex)[:50]}")
-            for _ in range(delay):
-                if not self.running: break
-                time.sleep(1)
-
+else:
+if cur_a > 5:
+na = cur_a - 1
+requests.post(c_url, headers=hdr, params={"amps": na}, timeout=10)
+self.add_log(f"Просадка {v}В -> Ток -1А ({na}А)")
+else: self.add_log(f"Мин. ток 5А ({v}В)")
+self.page.update()
+except Exception as ex:
+self.add_log(f"Сбой: {str(ex)[:50]}")
+for _ in range(delay):
+if not self.running: break
+time.sleep(1)
 ft.run(TeslaBalancerApp)
