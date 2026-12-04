@@ -1,13 +1,9 @@
 import threading
 import time
 import json
-import os
 import requests
 from datetime import datetime
 import flet as ft
-
-STORAGE_DIR = os.environ.get("FLET_APP_STORAGE_DATA", ".")
-CONFIG_FILE = os.path.join(STORAGE_DIR, "tesla_config.json")
 
 class TeslaBalancerApp:
     def __init__(self, page: ft.Page):
@@ -18,21 +14,17 @@ class TeslaBalancerApp:
         self.running = False
         self.init_13a_done = False
 
-        saved = self.load_config()
-
         self.token_input = ft.TextField(
             label="Tessie Access Token",
             password=True,
             can_reveal_password=True,
-            value=saved.get("token", "")
         )
         self.vin_input = ft.TextField(
             label="VIN автомобиля",
-            value=saved.get("vin", "")
         )
-        self.min_v_input = ft.TextField(label="Мин. В (≥)", value=saved.get("min_v", "208"), width=100)
-        self.start_a_input = ft.TextField(label="Старт (А)", value=saved.get("start_a", "13"), width=100)
-        self.max_a_input = ft.TextField(label="Макс. ток (А)", value=saved.get("max_a", "32"), width=110)
+        self.min_v_input = ft.TextField(label="Мин. В (≥)", value="208", width=100)
+        self.start_a_input = ft.TextField(label="Старт (А)", value="13", width=100)
+        self.max_a_input = ft.TextField(label="Макс. ток (А)", value="32", width=110)
 
         self.status_text = ft.Text("Статус: Остановлено", size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.RED_400)
         self.voltage_text = ft.Text("Напряжение: — В | Ток: — А", size=16)
@@ -62,18 +54,23 @@ class TeslaBalancerApp:
             ft.Container(content=self.log_view, bgcolor=ft.Colors.GREY_900, border_radius=8, padding=10, expand=True)
         )
 
-    def load_config(self):
+        self.load_saved_data()
+
+    def load_saved_data(self):
         try:
-            if os.path.exists(CONFIG_FILE):
-                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
+            with open("/data/user/0/com.flet.tesla_balancer/files/cfg.json", "r") as f:
+                data = json.load(f)
+                self.token_input.value = data.get("token", "")
+                self.vin_input.value = data.get("vin", "")
+                self.min_v_input.value = data.get("min_v", "208")
+                self.start_a_input.value = data.get("start_a", "13")
+                self.max_a_input.value = data.get("max_a", "32")
+                self.page.update()
         except Exception:
             pass
-        return {}
 
-    def save_config(self):
+    def save_data(self):
         try:
-            os.makedirs(STORAGE_DIR, exist_ok=True)
             data = {
                 "token": self.token_input.value.strip(),
                 "vin": self.vin_input.value.strip().upper(),
@@ -81,8 +78,8 @@ class TeslaBalancerApp:
                 "start_a": self.start_a_input.value.strip(),
                 "max_a": self.max_a_input.value.strip(),
             }
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
+            with open("/data/user/0/com.flet.tesla_balancer/files/cfg.json", "w") as f:
+                json.dump(data, f)
         except Exception:
             pass
 
@@ -99,7 +96,7 @@ class TeslaBalancerApp:
                 self.add_log("Ошибка: заполните Token и VIN!")
                 return
             
-            self.save_config()
+            self.save_data()
             self.running = True
             self.init_13a_done = False
             self.toggle_btn.content = "ОСТАНОВИТЬ"
@@ -123,9 +120,9 @@ class TeslaBalancerApp:
     def worker_loop(self):
         token = self.token_input.value.strip()
         vin = self.vin_input.value.strip().upper()
-        target_min_v = int(self.min_v_input.value)   # 208 В
-        start_amps = int(self.start_a_input.value)   # 13 А
-        max_a_limit = int(self.max_a_input.value)    # 32 А
+        target_min_v = int(self.min_v_input.value)
+        start_amps = int(self.start_a_input.value)
+        max_a_limit = int(self.max_a_input.value)
         
         host = "https://" + "api." + "tessie.com"
         state_url = f"{host}/{vin}/state"
@@ -151,7 +148,6 @@ class TeslaBalancerApp:
 
                     self.voltage_text.value = f"Напряжение: {v} В | Ток: {cur_a} А"
 
-                    # Шаг 1: При старте зарядки выставляем начальный ток 13 А
                     if not self.init_13a_done:
                         init_a = min(start_amps, eff_max)
                         if cur_a != init_a:
@@ -161,7 +157,6 @@ class TeslaBalancerApp:
                             self.add_log(f"Старт на {init_a}А, напряжение {v}В")
                         self.init_13a_done = True
 
-                    # Шаг 2: Если 208 В и выше (включая > 211 В) — прибавляем +1 А
                     elif v >= target_min_v:
                         if cur_a < eff_max:
                             new_a = cur_a + 1
@@ -170,11 +165,9 @@ class TeslaBalancerApp:
                         else:
                             self.add_log(f"Достигнут макс. ток {eff_max}А ({v}В)")
 
-                    # Шаг 3: Напряжение упало до 207 В — прекращаем увеличение и держим ток
                     elif v == target_min_v - 1:
                         self.add_log(f"Порог {v}В: рост остановлен, держим {cur_a}А")
 
-                    # Защита: если просело ниже 207 В — снижаем на 1 А, чтобы вернуть к 207–208 В
                     else:
                         if cur_a > 5:
                             new_a = cur_a - 1
@@ -187,7 +180,6 @@ class TeslaBalancerApp:
             except Exception as ex:
                 self.add_log(f"Сбой: {str(ex)[:60]}")
 
-            # Пауза 10 секунд для стабилизации напряжения
             for _ in range(10):
                 if not self.running:
                     break
