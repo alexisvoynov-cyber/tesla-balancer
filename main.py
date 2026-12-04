@@ -8,7 +8,7 @@ class TeslaBalancerApp:
         self.page.title = "Tesla Charge Guard"
         self.page.theme_mode = ft.ThemeMode.DARK
         self.page.bgcolor = "#0D0E12"
-        self.page.padding = ft.Padding.only(left=16, right=16, top=38, bottom=16)
+        self.page.padding = ft.Padding.only(left=14, right=14, top=36, bottom=12)
         self.running = False
         self.no_sleep = False
         self.profiles = {}
@@ -17,78 +17,147 @@ class TeslaBalancerApp:
         self.last_bat_kwh = 0.0
         self.last_time_left = 0.0
         self.last_status = "—"
+        self.live_v = None
+        self.live_a = None
+
+        self.v_min, self.v_max, self.v_step = 200, 220, 2
+        self.a_min, self.a_max = 5, 32
+        self.curve = self.default_curve()
 
         app_dir = os.path.dirname(tempfile.gettempdir())
         self.db_file = os.path.join(app_dir, "tesla_profiles.json")
 
-        logo = ft.Container(content=ft.Text("T", size=26, weight=ft.FontWeight.W_900, color=ft.Colors.WHITE), width=46, height=46, bgcolor="#E82127", border_radius=12, alignment=ft.Alignment(0, 0))
-        exit_btn = ft.IconButton(icon=ft.Icons.EXIT_TO_APP, icon_color="#9CA3AF", tooltip="Выход из приложения", on_click=self.exit_app)
-        header = ft.Row([logo, ft.Column([ft.Text("T E S L A", size=20, weight=ft.FontWeight.BOLD), ft.Text("ЗАЩИТА ЗАРЯДКИ ПО ТОКУ", size=11, weight=ft.FontWeight.BOLD, color="#E82127")], spacing=1, expand=True), exit_btn], spacing=12)
+        logo = ft.Container(content=ft.Text("T", size=24, weight=ft.FontWeight.W_900, color=ft.Colors.WHITE), width=42, height=42, bgcolor="#E82127", border_radius=10, alignment=ft.Alignment(0, 0))
+        exit_btn = ft.IconButton(icon=ft.Icons.EXIT_TO_APP, icon_color="#9CA3AF", tooltip="Выход", on_click=self.exit_app)
+        header = ft.Row([logo, ft.Column([ft.Text("T E S L A", size=18, weight=ft.FontWeight.BOLD), ft.Text("ГРАФИК ТОКА ОТ НАПРЯЖЕНИЯ", size=10, weight=ft.FontWeight.BOLD, color="#E82127")], spacing=1, expand=True), exit_btn], spacing=10)
 
         self.token_input = ft.TextField(label="Tessie Access Token", password=True, can_reveal_password=True, border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True)
-        self.vin_input = ft.TextField(label="VIN автомобиля", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
-        self.menu_btn = ft.PopupMenuButton(icon=ft.Icons.ARROW_DROP_DOWN, icon_color="#E82127", tooltip="Выбрать сохранённые", items=[ft.PopupMenuItem(content="Нет сохранённых")])
-        self.save_btn = ft.IconButton(icon=ft.Icons.SAVE, icon_color="#E82127", tooltip="Сохранить", on_click=self.on_save)
+        self.vin_input = ft.TextField(label="VIN авто", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
+        self.menu_btn = ft.PopupMenuButton(icon=ft.Icons.ARROW_DROP_DOWN, icon_color="#E82127", items=[ft.PopupMenuItem(content="Нет сохранённых")])
+        self.save_btn = ft.IconButton(icon=ft.Icons.SAVE, icon_color="#E82127", on_click=self.on_save)
 
-        self.min_v_input = ft.TextField(label="Мин. В", value="208", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
-        self.start_a_input = ft.TextField(label="База А", value="16", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
         self.max_a_input = ft.TextField(label="Макс. А", value="32", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
         self.delay_input = ft.TextField(label="Шаг (с)", value="10", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
+        self.reset_curve_btn = ft.IconButton(icon=ft.Icons.REFRESH, icon_color="#9CA3AF", tooltip="Сбросить график", on_click=self.reset_curve)
 
-        self.bat_bar = ft.ProgressBar(value=0.0, height=38, color="#22C55E", bgcolor="#252832", border_radius=10)
-        self.bat_text = ft.Text("Батарея: — % (нажмите для кВт)", size=13, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE)
-        self.bat_box = ft.Container(
-            content=ft.Stack([self.bat_bar, ft.Container(content=self.bat_text, alignment=ft.Alignment(0, 0), height=38)], height=38),
-            on_click=self.toggle_bat_unit,
-            border_radius=10,
+        self.chart_w = 326
+        self.chart_h = 155
+        self.chart_layers = ft.Stack(width=self.chart_w, height=self.chart_h)
+        self.chart_info = ft.Text("Нарисуйте график пальцем (200–220 В, шаг 2 В → 5–32 А)", size=11, color="#9CA3AF")
+        self.chart_gesture = ft.GestureDetector(
+            content=ft.Container(content=self.chart_layers, width=self.chart_w, height=self.chart_h, bgcolor="#101218", border_radius=10, border=ft.Border.all(1, "#2C2F38")),
+            on_pan_start=self.on_draw,
+            on_pan_update=self.on_draw,
+            on_tap_down=self.on_draw,
         )
 
-        self.status_text = ft.Text("Статус: Защита отключена", size=15, weight=ft.FontWeight.BOLD, color="#9CA3AF")
-        self.voltage_text = ft.Text("Напряжение: — В  •  Ток: — А", size=15, weight=ft.FontWeight.BOLD, color="#38BDF8")
-        self.log_view = ft.ListView(expand=True, spacing=4, auto_scroll=True)
+        self.bat_bar = ft.ProgressBar(value=0.0, height=34, color="#22C55E", bgcolor="#252832", border_radius=8)
+        self.bat_text = ft.Text("Батарея: — % (нажмите для кВт)", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE)
+        self.bat_box = ft.Container(content=ft.Stack([self.bat_bar, ft.Container(content=self.bat_text, alignment=ft.Alignment(0, 0), height=34)], height=34), on_click=self.toggle_bat_unit, border_radius=8)
 
-        self.toggle_btn = ft.Button(content="ВКЛЮЧИТЬ ЗАЩИТУ ПО ТОКУ", icon=ft.Icons.SHIELD, bgcolor="#E82127", color=ft.Colors.WHITE, height=48, width=360, on_click=self.toggle_service)
-        self.nosleep_btn = ft.Button(content="НЕ ЗАСЫПАТЬ: ВЫКЛ", icon=ft.Icons.BEDTIME_OFF, bgcolor="#252832", color="#9CA3AF", height=42, width=360, on_click=self.toggle_nosleep)
+        self.status_text = ft.Text("Статус: Защита отключена", size=14, weight=ft.FontWeight.BOLD, color="#9CA3AF")
+        self.voltage_text = ft.Text("Напряжение: — В  •  Ток: — А", size=14, weight=ft.FontWeight.BOLD, color="#38BDF8")
+        self.log_view = ft.ListView(expand=True, spacing=3, auto_scroll=True)
 
-        card1 = ft.Container(content=ft.Column([self.token_input, ft.Row([self.vin_input, self.menu_btn, self.save_btn], spacing=2), ft.Row([self.min_v_input, self.start_a_input, self.max_a_input, self.delay_input], spacing=6)], spacing=8), bgcolor="#16181F", border_radius=14, padding=12)
-        card2 = ft.Container(content=ft.Column([self.bat_box, self.status_text, self.voltage_text, self.toggle_btn, self.nosleep_btn], spacing=8), bgcolor="#16181F", border_radius=14, padding=12)
+        self.toggle_btn = ft.Button(content="ВКЛЮЧИТЬ ЗАЩИТУ ПО ТОКУ", icon=ft.Icons.SHIELD, bgcolor="#E82127", color=ft.Colors.WHITE, height=44, width=360, on_click=self.toggle_service)
+        self.nosleep_btn = ft.Button(content="НЕ ЗАСЫПАТЬ: ВЫКЛ", icon=ft.Icons.BEDTIME_OFF, bgcolor="#252832", color="#9CA3AF", height=38, width=360, on_click=self.toggle_nosleep)
 
-        self.page.add(header, card1, card2, ft.Text("ЖУРНАЛ РАБОТЫ", size=11, weight=ft.FontWeight.BOLD, color="#9CA3AF"), ft.Container(content=self.log_view, bgcolor="#16181F", border_radius=14, padding=10, expand=True))
+        card1 = ft.Container(content=ft.Column([self.token_input, ft.Row([self.vin_input, self.menu_btn, self.save_btn, self.max_a_input, self.delay_input, self.reset_curve_btn], spacing=4)], spacing=6), bgcolor="#16181F", border_radius=12, padding=10)
+        card_chart = ft.Container(content=ft.Column([self.chart_info, self.chart_gesture], spacing=4, horizontal_alignment=ft.CrossAxisAlignment.CENTER), bgcolor="#16181F", border_radius=12, padding=8)
+        card2 = ft.Container(content=ft.Column([self.bat_box, self.status_text, self.voltage_text, self.toggle_btn, self.nosleep_btn], spacing=6), bgcolor="#16181F", border_radius=12, padding=10)
+
+        self.page.add(header, card1, card_chart, card2, ft.Container(content=self.log_view, bgcolor="#16181F", border_radius=12, padding=8, expand=True))
         self.load_from_disk()
+        self.render_chart()
+    def default_curve(self):
+        c = {}
+        for v in range(self.v_min, self.v_max + 1, self.v_step):
+            if v <= 200: c[str(v)] = 5
+            elif v <= 206: c[str(v)] = 10
+            elif v == 208: c[str(v)] = 16
+            else: c[str(v)] = min(32, 16 + (v - 208) * 2)
+        return c
+
+    def reset_curve(self, e):
+        self.curve = self.default_curve()
+        self.render_chart()
+        self.save_to_disk(notify=False)
+        self.add_log("График сброшен (200–220 В, шаг 2 В)")
+        self.page.update()
+
+    def get_target_amps_from_curve(self, v):
+        v_clamped = max(self.v_min, min(self.v_max, int(v)))
+        if str(v_clamped) in self.curve:
+            return int(self.curve[str(v_clamped)])
+        v_low = v_clamped - (v_clamped % self.v_step)
+        v_high = min(self.v_max, v_low + self.v_step)
+        a_low = int(self.curve.get(str(v_low), 10))
+        a_high = int(self.curve.get(str(v_high), 16))
+        return int(round((a_low + a_high) / 2))
+
+    def on_draw(self, e):
+        try:
+            lx = e.local_position.x if hasattr(e, "local_position") else e.local_x
+            ly = e.local_position.y if hasattr(e, "local_position") else e.local_y
+            x = max(0.0, min(float(self.chart_w), float(lx)))
+            y = max(0.0, min(float(self.chart_h), float(ly)))
+            raw_v = self.v_min + (x / self.chart_w) * (self.v_max - self.v_min)
+            v = int(round(raw_v / self.v_step) * self.v_step)
+            v = max(self.v_min, min(self.v_max, v))
+            a = int(round(self.a_max - (y / self.chart_h) * (self.a_max - self.a_min)))
+            a = max(self.a_min, min(self.a_max, a))
+            self.curve[str(v)] = a
+            self.chart_info.value = f"Точка на графике: {v} В  →  {a} А"
+            self.render_chart()
+            self.page.update()
+        except Exception:
+            pass
+
+    def render_chart(self):
+        controls = []
+        pad_x = 14
+        usable_w = self.chart_w - pad_x * 2
+        for v in range(self.v_min, self.v_max + 1, self.v_step):
+            px = ((v - self.v_min) / (self.v_max - self.v_min)) * usable_w + pad_x
+            controls.append(ft.Container(left=px, top=0, width=1, height=self.chart_h, bgcolor="#232734"))
+            lbl = str(v) if v in (200, 220) else str(v)[1:]
+            controls.append(ft.Text(lbl, left=px - 8, top=self.chart_h - 14, size=9, color="#9CA3AF"))
+        for a in (5, 16, 24, 32):
+            py = self.chart_h - ((a - self.a_min) / (self.a_max - self.a_min)) * (self.chart_h - 24) - 18
+            controls.append(ft.Container(left=0, top=py, width=self.chart_w, height=1, bgcolor="#232734"))
+            controls.append(ft.Text(f"{a}А", left=2, top=py - 11, size=9, color="#6B7280"))
+        for v in range(self.v_min, self.v_max + 1, self.v_step):
+            a = int(self.curve.get(str(v), 16))
+            px = ((v - self.v_min) / (self.v_max - self.v_min)) * usable_w + pad_x
+            py = self.chart_h - ((a - self.a_min) / (self.a_max - self.a_min)) * (self.chart_h - 24) - 18
+            controls.append(ft.Container(left=px - 5, top=py - 5, width=10, height=10, bgcolor="#E82127", border_radius=5))
+        if self.live_v and self.live_a:
+            lv = max(self.v_min, min(self.v_max, self.live_v))
+            la = max(self.a_min, min(self.a_max, self.live_a))
+            lx = ((lv - self.v_min) / (self.v_max - self.v_min)) * usable_w + pad_x
+            ly = self.chart_h - ((la - self.a_min) / (self.a_max - self.a_min)) * (self.chart_h - 24) - 18
+            controls.append(ft.Container(left=lx - 6, top=ly - 6, width=12, height=12, bgcolor="#38BDF8", border_radius=6))
+        self.chart_layers.controls = controls
+
     def exit_app(self, e):
         self.running = False
         self.apply_nosleep(False)
-        try:
-            self.page.window.close()
-        except Exception:
-            pass
+        try: self.page.window.close()
+        except Exception: pass
         os._exit(0)
 
     def apply_nosleep(self, enable):
         self.no_sleep = enable
         try:
             self.page.window.prevent_close = enable
-            if hasattr(self.page, "keep_screen_on"):
-                self.page.keep_screen_on = enable
-        except Exception:
-            pass
+            if hasattr(self.page, "keep_screen_on"): self.page.keep_screen_on = enable
+        except Exception: pass
         if enable:
-            self.nosleep_btn.content = "НЕ ЗАСЫПАТЬ: ВКЛ (ЭКРАН АКТИВЕН)"
-            self.nosleep_btn.icon = ft.Icons.VISIBILITY
-            self.nosleep_btn.bgcolor = "#1E3A8A"
-            self.nosleep_btn.color = "#93C5FD"
-            self.page.bgcolor = "#050507"
+            self.nosleep_btn.content, self.nosleep_btn.icon, self.nosleep_btn.bgcolor, self.nosleep_btn.color, self.page.bgcolor = "НЕ ЗАСЫПАТЬ: ВКЛ (ЭКРАН АКТИВЕН)", ft.Icons.VISIBILITY, "#1E3A8A", "#93C5FD", "#050507"
         else:
-            self.nosleep_btn.content = "НЕ ЗАСЫПАТЬ: ВЫКЛ"
-            self.nosleep_btn.icon = ft.Icons.BEDTIME_OFF
-            self.nosleep_btn.bgcolor = "#252832"
-            self.nosleep_btn.color = "#9CA3AF"
-            self.page.bgcolor = "#0D0E12"
-
+            self.nosleep_btn.content, self.nosleep_btn.icon, self.nosleep_btn.bgcolor, self.nosleep_btn.color, self.page.bgcolor = "НЕ ЗАСЫПАТЬ: ВЫКЛ", ft.Icons.BEDTIME_OFF, "#252832", "#9CA3AF", "#0D0E12"
     def toggle_nosleep(self, e):
-        new_state = not self.no_sleep
-        self.apply_nosleep(new_state)
-        self.add_log("Режим «Не засыпать» ВКЛЮЧЕН" if new_state else "Режим «Не засыпать» ВЫКЛЮЧЕН")
+        self.apply_nosleep(not self.no_sleep)
         self.page.update()
 
     def toggle_bat_unit(self, e):
@@ -122,15 +191,15 @@ class TeslaBalancerApp:
     def load_from_disk(self):
         try:
             if os.path.exists(self.db_file):
-                with open(self.db_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
+                with open(self.db_file, "r", encoding="utf-8") as f: data = json.load(f)
                 self.profiles = data.get("profiles", {})
+                if data.get("curve") and "200" in data["curve"] and "220" in data["curve"]:
+                    self.curve = data["curve"]
                 self.refresh_menu()
-                for k, fld in [("t", self.token_input), ("v", self.vin_input), ("mv", self.min_v_input), ("sa", self.start_a_input), ("ma", self.max_a_input), ("dl", self.delay_input)]:
+                for k, fld in [("t", self.token_input), ("v", self.vin_input), ("ma", self.max_a_input), ("dl", self.delay_input)]:
                     if data.get(k): fld.value = data[k]
                 self.page.update()
-        except Exception as ex:
-            self.add_log(f"Чтение памяти: {str(ex)[:40]}")
+        except Exception: pass
 
     def save_to_disk(self, notify=False):
         try:
@@ -138,25 +207,20 @@ class TeslaBalancerApp:
             if t and v:
                 self.profiles[v] = t
                 self.refresh_menu()
-            data = {"profiles": self.profiles, "t": t, "v": v, "mv": self.min_v_input.value.strip(), "sa": self.start_a_input.value.strip(), "ma": self.max_a_input.value.strip(), "dl": self.delay_input.value.strip()}
+            data = {"profiles": self.profiles, "curve": self.curve, "t": t, "v": v, "ma": self.max_a_input.value.strip(), "dl": self.delay_input.value.strip()}
             os.makedirs(os.path.dirname(self.db_file), exist_ok=True)
-            with open(self.db_file, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            if notify:
-                self.add_log(f"Сохранено в память ({len(self.profiles)} авто)")
+            with open(self.db_file, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False)
+            if notify: self.add_log(f"Профиль и график сохранены ({len(self.profiles)} авто)")
             self.page.update()
         except Exception as ex:
-            self.add_log(f"Ошибка записи: {str(ex)[:45]}")
+            self.add_log(f"Ошибка записи: {str(ex)[:40]}")
 
     def on_save(self, e):
-        if not self.token_input.value.strip() or not self.vin_input.value.strip():
-            self.add_log("Введите Token и VIN перед сохранением!")
-            return
         self.save_to_disk(notify=True)
 
     def add_log(self, msg):
         now = datetime.now().strftime("%H:%M:%S")
-        self.log_view.controls.append(ft.Text(f"[{now}] {msg}", size=12, font_family="monospace", color="#E5E7EB"))
+        self.log_view.controls.append(ft.Text(f"[{now}] {msg}", size=11, font_family="monospace", color="#E5E7EB"))
         if len(self.log_view.controls) > 100: self.log_view.controls.pop(0)
         self.page.update()
 
@@ -170,7 +234,7 @@ class TeslaBalancerApp:
             self.save_to_disk(notify=False)
             self.running = True
             self.toggle_btn.content, self.toggle_btn.icon, self.toggle_btn.bgcolor = "ОТКЛЮЧИТЬ ЗАЩИТУ", ft.Icons.STOP, "#374151"
-            self.status_text.value, self.status_text.color = f"Статус: Защита активна (шаг {delay}с)", "#22C55E"
+            self.status_text.value, self.status_text.color = f"Статус: Защита по графику (шаг {delay}с)", "#22C55E"
             self.page.update()
             threading.Thread(target=self.worker_loop, daemon=True).start()
         else:
@@ -179,13 +243,9 @@ class TeslaBalancerApp:
             self.status_text.value, self.status_text.color = "Статус: Защита отключена", "#9CA3AF"
             self.page.update()
 
-    def set_amps(self, url, hdr, amps, reason):
-        requests.post(url, headers=hdr, params={"amps": amps}, timeout=10)
-        self.add_log(f"{reason} -> Ток {amps}А")
-
     def worker_loop(self):
         token, vin = self.token_input.value.strip(), self.vin_input.value.strip().upper()
-        min_v, base_a, max_a = int(self.min_v_input.value), int(self.start_a_input.value), int(self.max_a_input.value)
+        max_a = int(self.max_a_input.value or 32)
         try: delay = max(3, int(self.delay_input.value))
         except ValueError: delay = 10
         host = "https://" + "api." + "tessie.com"
@@ -195,7 +255,6 @@ class TeslaBalancerApp:
 
         while self.running:
             try:
-                self.page.update()
                 r = session.get(s_url, headers=hdr, timeout=10)
                 r.raise_for_status()
                 st = r.json().get("charge_state", {})
@@ -207,40 +266,26 @@ class TeslaBalancerApp:
                 self.render_bat_bar()
 
                 if status != "Charging":
+                    self.live_v, self.live_a = None, None
+                    self.render_chart()
                     self.voltage_text.value = f"Статус авто: {status}"
                     self.add_log(f"Ждем зарядку ({status})...")
                 else:
-                    v = st.get("charger_voltage", 0)
-                    cur_a = st.get("charge_current_request", 5)
-                    eff_max = min(max_a, st.get("charge_current_request_max", max_a))
-                    hold_a = min(base_a, eff_max)
+                    v = int(st.get("charger_voltage", 0))
+                    cur_a = int(st.get("charge_current_request", 5))
+                    eff_max = min(max_a, int(st.get("charge_current_request_max", max_a)))
+                    self.live_v, self.live_a = v, cur_a
+                    self.render_chart()
                     self.voltage_text.value = f"Напряжение: {v} В  •  Ток: {cur_a} А"
 
-                    if v <= 200:
-                        if cur_a != 5:
-                            self.set_amps(c_url, hdr, 5, f"Критично {v}В ≤ 200В")
-                        else:
-                            self.add_log(f"Критично {v}В: держим минимум 5А")
-                    elif v <= 206:
-                        target = min(10, eff_max)
-                        if cur_a != target:
-                            self.set_amps(c_url, hdr, target, f"Просадка {v}В (201-206В)")
-                        else:
-                            self.add_log(f"Просадка {v}В: держим {target}А")
-                    elif v == min_v - 1:
-                        if cur_a < hold_a:
-                            self.set_amps(c_url, hdr, hold_a, f"Порог {v}В: подъем до базы")
-                        elif cur_a > hold_a:
-                            self.set_amps(c_url, hdr, cur_a - 1, f"Порог {v}В: шаг вниз")
-                        else:
-                            self.add_log(f"Граница {v}В: удерживаем {hold_a}А")
+                    raw_target = self.get_target_amps_from_curve(v)
+                    target_a = max(5, min(eff_max, raw_target))
+
+                    if cur_a != target_a:
+                        session.post(c_url, headers=hdr, params={"amps": target_a}, timeout=10)
+                        self.add_log(f"График [{v}В → {target_a}А] (было {cur_a}А)")
                     else:
-                        if cur_a < hold_a:
-                            self.set_amps(c_url, hdr, hold_a, f"{v}В ≥ {min_v}В: старт с базы")
-                        elif cur_a < eff_max:
-                            self.set_amps(c_url, hdr, cur_a + 1, f"{v}В ≥ {min_v}В: шаг +1А")
-                        else:
-                            self.add_log(f"Максимум {eff_max}А при {v}В")
+                        self.add_log(f"По графику: {v}В = {cur_a}А")
 
                 self.page.update()
             except Exception as ex:
