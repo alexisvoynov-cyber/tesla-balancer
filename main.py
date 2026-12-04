@@ -34,12 +34,18 @@ class TeslaBalancerApp:
         header = ft.Row([logo, ft.Column([ft.Text("T E S L A", size=18, weight=ft.FontWeight.BOLD), ft.Text("ЗАЩИТА ЗАРЯДКИ ПО ТОКУ", size=10, weight=ft.FontWeight.BOLD, color="#E82127")], spacing=1, expand=True), exit_btn], spacing=10)
 
         self.token_input = ft.TextField(label="Tessie Access Token", password=True, can_reveal_password=True, border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True)
-        self.vin_input = ft.TextField(label="VIN авто", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
-        self.menu_btn = ft.PopupMenuButton(icon=ft.Icons.ARROW_DROP_DOWN, icon_color="#E82127", items=[ft.PopupMenuItem(content="Нет сохранённых")])
-        self.save_btn = ft.IconButton(icon=ft.Icons.SAVE, icon_color="#E82127", on_click=self.on_save)
+        self.vin_input = ft.TextField(label="VIN авто", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True)
+        self.save_btn = ft.IconButton(icon=ft.Icons.SAVE, icon_color="#E82127", tooltip="Сохранить", on_click=self.on_save)
+        self.menu_btn = ft.PopupMenuButton(icon=ft.Icons.ARROW_DROP_DOWN, icon_color="#E82127", tooltip="Выбрать сохранённые", items=[ft.PopupMenuItem(content="Нет сохранённых")])
 
-        self.max_a_input = ft.TextField(label="Макс. А", value="40", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
-        self.delay_input = ft.TextField(label="Шаг (с)", value="10", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
+        self.max_a_input = ft.TextField(label="Макс. А", value="40", width=76, border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True)
+        self.delay_input = ft.TextField(label="Шаг (с)", value="10", width=76, border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True)
+
+        # Компоновка верхней карточки: слева Token и VIN одинаковой ширины, посередине Save и ▼, справа Макс. А над Шаг (с)
+        left_inputs = ft.Column([self.token_input, self.vin_input], spacing=8, expand=True)
+        mid_actions = ft.Column([self.save_btn, self.menu_btn], spacing=4, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+        right_params = ft.Column([self.max_a_input, self.delay_input], spacing=8)
+        card1 = ft.Container(content=ft.Row([left_inputs, mid_actions, right_params], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER), bgcolor="#16181F", border_radius=12, padding=10)
 
         self.bat_bar = ft.ProgressBar(value=0.0, height=36, color="#22C55E", bgcolor="#252832", border_radius=8)
         self.bat_text = ft.Text("Батарея: — % (нажмите для кВт)", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE)
@@ -75,7 +81,6 @@ class TeslaBalancerApp:
             ],
         )
 
-        card1 = ft.Container(content=ft.Column([self.token_input, ft.Row([self.vin_input, self.menu_btn, self.save_btn, self.max_a_input, self.delay_input], spacing=4)], spacing=6), bgcolor="#16181F", border_radius=12, padding=10)
         card2 = ft.Container(content=ft.Column([self.bat_box, self.status_text, self.voltage_text, self.toggle_btn, ft.Row([self.chart_open_btn, self.nosleep_btn], spacing=6)], spacing=8), bgcolor="#16181F", border_radius=12, padding=10)
 
         self.page.add(header, card1, card2, ft.Text("ЖУРНАЛ РАБОТЫ", size=11, weight=ft.FontWeight.BOLD, color="#9CA3AF"), ft.Container(content=self.log_view, bgcolor="#16181F", border_radius=12, padding=10, expand=True))
