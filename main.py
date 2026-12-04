@@ -6,7 +6,8 @@ import requests
 from datetime import datetime
 import flet as ft
 
-CONFIG_FILE = "tesla_config.json"
+STORAGE_DIR = os.environ.get("FLET_APP_STORAGE_DATA", ".")
+CONFIG_FILE = os.path.join(STORAGE_DIR, "tesla_config.json")
 
 class TeslaBalancerApp:
     def __init__(self, page: ft.Page):
@@ -15,7 +16,7 @@ class TeslaBalancerApp:
         self.page.theme_mode = ft.ThemeMode.DARK
         self.page.padding = 20
         self.running = False
-        self.mode = "idle"  # idle, rising (рост до 208В), lowering (сброс до 210В)
+        self.init_13a_done = False
 
         saved = self.load_config()
 
@@ -29,8 +30,8 @@ class TeslaBalancerApp:
             label="VIN автомобиля",
             value=saved.get("vin", "")
         )
-        self.min_v_input = ft.TextField(label="Нижн. В (<)", value=saved.get("min_v", "208"), width=100)
-        self.max_v_input = ft.TextField(label="Верхн. В (≥)", value=saved.get("max_v", "210"), width=100)
+        self.min_v_input = ft.TextField(label="Мин. В (≥)", value=saved.get("min_v", "208"), width=100)
+        self.start_a_input = ft.TextField(label="Старт (А)", value=saved.get("start_a", "13"), width=100)
         self.max_a_input = ft.TextField(label="Макс. ток (А)", value=saved.get("max_a", "32"), width=110)
 
         self.status_text = ft.Text("Статус: Остановлено", size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.RED_400)
@@ -52,19 +53,19 @@ class TeslaBalancerApp:
             ft.Text("Tesla Балансировщик (S24)", size=22, weight=ft.FontWeight.BOLD),
             self.token_input,
             self.vin_input,
-            ft.Row([self.min_v_input, self.max_v_input, self.max_a_input], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            ft.Row([self.min_v_input, self.start_a_input, self.max_a_input], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
             ft.Divider(),
             self.status_text,
             self.voltage_text,
             self.toggle_btn,
-            ft.Text("Журнал работы (интервал 20с):", size=14, color=ft.Colors.GREY_400),
+            ft.Text("Журнал работы (интервал 10с):", size=14, color=ft.Colors.GREY_400),
             ft.Container(content=self.log_view, bgcolor=ft.Colors.GREY_900, border_radius=8, padding=10, expand=True)
         )
 
     def load_config(self):
         try:
             if os.path.exists(CONFIG_FILE):
-                with open(CONFIG_FILE, "r") as f:
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                     return json.load(f)
         except Exception:
             pass
@@ -72,15 +73,16 @@ class TeslaBalancerApp:
 
     def save_config(self):
         try:
+            os.makedirs(STORAGE_DIR, exist_ok=True)
             data = {
                 "token": self.token_input.value.strip(),
                 "vin": self.vin_input.value.strip().upper(),
                 "min_v": self.min_v_input.value.strip(),
-                "max_v": self.max_v_input.value.strip(),
+                "start_a": self.start_a_input.value.strip(),
                 "max_a": self.max_a_input.value.strip(),
             }
-            with open(CONFIG_FILE, "w") as f:
-                json.dump(data, f)
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
         except Exception:
             pass
 
@@ -99,18 +101,18 @@ class TeslaBalancerApp:
             
             self.save_config()
             self.running = True
-            self.mode = "idle"
+            self.init_13a_done = False
             self.toggle_btn.content = "ОСТАНОВИТЬ"
             self.toggle_btn.icon = ft.Icons.STOP
             self.toggle_btn.bgcolor = ft.Colors.RED_700
-            self.status_text.value = "Статус: Работает (пауза 20с)"
+            self.status_text.value = "Статус: Работает (пауза 10с)"
             self.status_text.color = ft.Colors.GREEN_400
             self.page.update()
             
             threading.Thread(target=self.worker_loop, daemon=True).start()
         else:
             self.running = False
-            self.mode = "idle"
+            self.init_13a_done = False
             self.toggle_btn.content = "ЗАПУСТИТЬ БАЛАНСИРОВКУ"
             self.toggle_btn.icon = ft.Icons.PLAY_ARROW
             self.toggle_btn.bgcolor = ft.Colors.GREEN_700
@@ -121,9 +123,9 @@ class TeslaBalancerApp:
     def worker_loop(self):
         token = self.token_input.value.strip()
         vin = self.vin_input.value.strip().upper()
-        low_v = int(self.min_v_input.value)   # 208 В
-        high_v = int(self.max_v_input.value)  # 210 В
-        max_a_limit = int(self.max_a_input.value)
+        target_min_v = int(self.min_v_input.value)   # 208 В
+        start_amps = int(self.start_a_input.value)   # 13 А
+        max_a_limit = int(self.max_a_input.value)    # 32 А
         
         host = "https://" + "api." + "tessie.com"
         state_url = f"{host}/{vin}/state"
@@ -138,7 +140,7 @@ class TeslaBalancerApp:
                 status = state.get("charging_state")
 
                 if status != "Charging":
-                    self.mode = "idle"
+                    self.init_13a_done = False
                     self.voltage_text.value = f"Статус авто: {status}"
                     self.add_log(f"Ждем зарядку (сейчас: {status})...")
                 else:
@@ -149,45 +151,44 @@ class TeslaBalancerApp:
 
                     self.voltage_text.value = f"Напряжение: {v} В | Ток: {cur_a} А"
 
-                    # Определяем переход между режимами
-                    if v < low_v:
-                        self.mode = "lowering"
-                    elif v >= high_v and self.mode != "lowering":
-                        self.mode = "rising"
-
-                    # Выполняем действие согласно текущему режиму
-                    if self.mode == "lowering":
-                        if v >= high_v:
-                            self.mode = "idle"
-                            self.add_log(f"Цель {high_v}В достигнута ({v}В). Держим {cur_a}А")
-                        elif cur_a > 5:
-                            new_a = cur_a - 1
-                            requests.post(cmd_url, headers=headers, params={"amps": new_a}, timeout=10)
-                            self.add_log(f"{v}В < {high_v}В (сброс) -> Ток -1А ({new_a}А)")
+                    # Шаг 1: При старте зарядки выставляем начальный ток 13 А
+                    if not self.init_13a_done:
+                        init_a = min(start_amps, eff_max)
+                        if cur_a != init_a:
+                            requests.post(cmd_url, headers=headers, params={"amps": init_a}, timeout=10)
+                            self.add_log(f"Старт: ставим начальный ток {init_a}А (было {cur_a}А)...")
                         else:
-                            self.add_log(f"Мин. ток 5А, напряжение {v}В")
+                            self.add_log(f"Старт на {init_a}А, напряжение {v}В")
+                        self.init_13a_done = True
 
-                    elif self.mode == "rising":
-                        if v <= low_v:
-                            self.mode = "idle"
-                            self.add_log(f"Достигнут порог {low_v}В ({v}В). Держим {cur_a}А")
-                        elif cur_a < eff_max:
+                    # Шаг 2: Если 208 В и выше (включая > 211 В) — прибавляем +1 А
+                    elif v >= target_min_v:
+                        if cur_a < eff_max:
                             new_a = cur_a + 1
                             requests.post(cmd_url, headers=headers, params={"amps": new_a}, timeout=10)
-                            self.add_log(f"{v}В > {low_v}В (рост) -> Ток +1А ({new_a}А)")
+                            self.add_log(f"{v}В ≥ {target_min_v}В -> Ток +1А ({new_a}А)")
                         else:
-                            self.mode = "idle"
-                            self.add_log(f"Макс. ток {eff_max}А, напряжение {v}В")
+                            self.add_log(f"Достигнут макс. ток {eff_max}А ({v}В)")
 
+                    # Шаг 3: Напряжение упало до 207 В — прекращаем увеличение и держим ток
+                    elif v == target_min_v - 1:
+                        self.add_log(f"Порог {v}В: рост остановлен, держим {cur_a}А")
+
+                    # Защита: если просело ниже 207 В — снижаем на 1 А, чтобы вернуть к 207–208 В
                     else:
-                        self.add_log(f"Удержание: {v}В, ток {cur_a}А")
+                        if cur_a > 5:
+                            new_a = cur_a - 1
+                            requests.post(cmd_url, headers=headers, params={"amps": new_a}, timeout=10)
+                            self.add_log(f"Просадка {v}В < 207В -> Ток -1А ({new_a}А)")
+                        else:
+                            self.add_log(f"Мин. ток 5А, напряжение {v}В")
 
                 self.page.update()
             except Exception as ex:
                 self.add_log(f"Сбой: {str(ex)[:60]}")
 
-            # Пауза 20 секунд
-            for _ in range(20):
+            # Пауза 10 секунд для стабилизации напряжения
+            for _ in range(10):
                 if not self.running:
                     break
                 time.sleep(1)
