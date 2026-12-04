@@ -1,4 +1,4 @@
-import threading, time, json, os, tempfile, requests
+import threading, time, json, os, sys, tempfile, requests
 from datetime import datetime
 import flet as ft
 
@@ -12,12 +12,18 @@ class TeslaBalancerApp:
         self.running = False
         self.init_13a_done = False
         self.profiles = {}
+        self.show_kwh = False
+        self.last_bat_pct = 0
+        self.last_bat_kwh = 0.0
+        self.last_time_left = 0.0
+        self.last_status = "—"
 
         app_dir = os.path.dirname(tempfile.gettempdir())
         self.db_file = os.path.join(app_dir, "tesla_profiles.json")
 
         logo = ft.Container(content=ft.Text("T", size=26, weight=ft.FontWeight.W_900, color=ft.Colors.WHITE), width=46, height=46, bgcolor="#E82127", border_radius=12, alignment=ft.Alignment(0, 0))
-        header = ft.Row([logo, ft.Column([ft.Text("T E S L A", size=20, weight=ft.FontWeight.BOLD), ft.Text("ЗАЩИТА ЗАРЯДКИ ПО ТОКУ", size=11, weight=ft.FontWeight.BOLD, color="#E82127")], spacing=1)], spacing=12)
+        exit_btn = ft.IconButton(icon=ft.Icons.EXIT_TO_APP, icon_color="#9CA3AF", tooltip="Выход из приложения", on_click=self.exit_app)
+        header = ft.Row([logo, ft.Column([ft.Text("T E S L A", size=20, weight=ft.FontWeight.BOLD), ft.Text("ЗАЩИТА ЗАРЯДКИ ПО ТОКУ", size=11, weight=ft.FontWeight.BOLD, color="#E82127")], spacing=1, expand=True), exit_btn], spacing=12)
 
         self.token_input = ft.TextField(label="Tessie Access Token", password=True, can_reveal_password=True, border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True)
         self.vin_input = ft.TextField(label="VIN автомобиля", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
@@ -29,24 +35,54 @@ class TeslaBalancerApp:
         self.max_a_input = ft.TextField(label="Макс. А", value="32", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
         self.delay_input = ft.TextField(label="Шаг (с)", value="10", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
 
-        self.status_text = ft.Text("Статус: Защита отключена", size=16, weight=ft.FontWeight.BOLD, color="#9CA3AF")
+        self.bat_bar = ft.ProgressBar(value=0.0, height=38, color="#22C55E", bgcolor="#252832", border_radius=10)
+        self.bat_text = ft.Text("Батарея: — % (нажмите для кВт)", size=13, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE)
+        self.bat_box = ft.Container(
+            content=ft.Stack([self.bat_bar, ft.Container(content=self.bat_text, alignment=ft.Alignment(0, 0), height=38)], height=38),
+            on_click=self.toggle_bat_unit,
+            border_radius=10,
+        )
+
+        self.status_text = ft.Text("Статус: Защита отключена", size=15, weight=ft.FontWeight.BOLD, color="#9CA3AF")
         self.voltage_text = ft.Text("Напряжение: — В  •  Ток: — А", size=15, weight=ft.FontWeight.BOLD, color="#38BDF8")
         self.log_view = ft.ListView(expand=True, spacing=4, auto_scroll=True)
-        self.toggle_btn = ft.Button(content="ВКЛЮЧИТЬ ЗАЩИТУ ПО ТОКУ", icon=ft.Icons.SHIELD, bgcolor="#E82127", color=ft.Colors.WHITE, height=50, width=360, on_click=self.toggle_service)
+        self.toggle_btn = ft.Button(content="ВКЛЮЧИТЬ ЗАЩИТУ ПО ТОКУ", icon=ft.Icons.SHIELD, bgcolor="#E82127", color=ft.Colors.WHITE, height=48, width=360, on_click=self.toggle_service)
 
-        card1 = ft.Container(content=ft.Column([self.token_input, ft.Row([self.vin_input, self.menu_btn, self.save_btn], spacing=2), ft.Row([self.min_v_input, self.start_a_input, self.max_a_input, self.delay_input], spacing=6)], spacing=10), bgcolor="#16181F", border_radius=14, padding=12)
-        card2 = ft.Container(content=ft.Column([self.status_text, self.voltage_text, self.toggle_btn], spacing=8), bgcolor="#16181F", border_radius=14, padding=12)
+        card1 = ft.Container(content=ft.Column([self.token_input, ft.Row([self.vin_input, self.menu_btn, self.save_btn], spacing=2), ft.Row([self.min_v_input, self.start_a_input, self.max_a_input, self.delay_input], spacing=6)], spacing=8), bgcolor="#16181F", border_radius=14, padding=12)
+        card2 = ft.Container(content=ft.Column([self.bat_box, self.status_text, self.voltage_text, self.toggle_btn], spacing=8), bgcolor="#16181F", border_radius=14, padding=12)
 
         self.page.add(header, card1, card2, ft.Text("ЖУРНАЛ РАБОТЫ", size=11, weight=ft.FontWeight.BOLD, color="#9CA3AF"), ft.Container(content=self.log_view, bgcolor="#16181F", border_radius=14, padding=10, expand=True))
         self.load_from_disk()
+    def exit_app(self, e):
+        self.running = False
+        try:
+            self.page.window.close()
+        except Exception:
+            pass
+        os._exit(0)
+
+    def toggle_bat_unit(self, e):
+        self.show_kwh = not self.show_kwh
+        self.render_bat_bar()
+        self.page.update()
+
+    def render_bat_bar(self):
+        pct = max(0, min(100, int(self.last_bat_pct)))
+        self.bat_bar.value = pct / 100.0
+        self.bat_bar.color = "#E82127" if pct <= 15 else ("#F59E0B" if pct <= 30 else "#22C55E")
+        val_str = f"{self.last_bat_kwh:.1f} кВт·ч" if self.show_kwh else f"{pct} %"
+        if self.last_status == "Charging" and self.last_time_left > 0:
+            mins = int(round(self.last_time_left * 60))
+            t_str = f"{mins // 60}ч {mins % 60}м" if mins >= 60 else f"{mins}м"
+            self.bat_text.value = f"Батарея: {val_str}  |  Ост: {t_str}"
+        else:
+            self.bat_text.value = f"Батарея: {val_str}  |  {self.last_status}"
+
     def refresh_menu(self):
         if not self.profiles:
             self.menu_btn.items = [ft.PopupMenuItem(content="Нет сохранённых")]
             return
-        self.menu_btn.items = [
-            ft.PopupMenuItem(content=f"{v} ({t[:5]}...)", on_click=lambda e, sv=v, st=t: self.pick_profile(sv, st))
-            for v, t in self.profiles.items()
-        ]
+        self.menu_btn.items = [ft.PopupMenuItem(content=f"{v} ({t[:5]}...)", on_click=lambda e, sv=v, st=t: self.pick_profile(sv, st)) for v, t in self.profiles.items()]
 
     def pick_profile(self, v, t):
         self.vin_input.value, self.token_input.value = v, t
@@ -60,12 +96,8 @@ class TeslaBalancerApp:
                     data = json.load(f)
                 self.profiles = data.get("profiles", {})
                 self.refresh_menu()
-                if data.get("t"): self.token_input.value = data["t"]
-                if data.get("v"): self.vin_input.value = data["v"]
-                if data.get("mv"): self.min_v_input.value = data["mv"]
-                if data.get("sa"): self.start_a_input.value = data["sa"]
-                if data.get("ma"): self.max_a_input.value = data["ma"]
-                if data.get("dl"): self.delay_input.value = data["dl"]
+                for k, fld in [("t", self.token_input), ("v", self.vin_input), ("mv", self.min_v_input), ("sa", self.start_a_input), ("ma", self.max_a_input), ("dl", self.delay_input)]:
+                    if data.get(k): fld.value = data[k]
                 self.page.update()
         except Exception as ex:
             self.add_log(f"Чтение памяти: {str(ex)[:40]}")
@@ -76,11 +108,7 @@ class TeslaBalancerApp:
             if t and v:
                 self.profiles[v] = t
                 self.refresh_menu()
-            data = {
-                "profiles": self.profiles, "t": t, "v": v,
-                "mv": self.min_v_input.value.strip(), "sa": self.start_a_input.value.strip(),
-                "ma": self.max_a_input.value.strip(), "dl": self.delay_input.value.strip(),
-            }
+            data = {"profiles": self.profiles, "t": t, "v": v, "mv": self.min_v_input.value.strip(), "sa": self.start_a_input.value.strip(), "ma": self.max_a_input.value.strip(), "dl": self.delay_input.value.strip()}
             os.makedirs(os.path.dirname(self.db_file), exist_ok=True)
             with open(self.db_file, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False)
@@ -135,7 +163,14 @@ class TeslaBalancerApp:
                 r = requests.get(s_url, headers=hdr, timeout=10)
                 r.raise_for_status()
                 st = r.json().get("charge_state", {})
-                status = st.get("charging_state")
+                status = st.get("charging_state", "Unknown")
+                self.last_status = status
+                self.last_bat_pct = st.get("battery_level", 0)
+                self.last_time_left = st.get("time_to_full_charge", 0)
+                # Расчёт энергии в кВт·ч (если API отдаёт energy_remaining, берём его, иначе оцениваем по 75 кВт·ч)
+                self.last_bat_kwh = st.get("energy_remaining") or (self.last_bat_pct * 0.75)
+                self.render_bat_bar()
+
                 if status != "Charging":
                     self.init_13a_done = False
                     self.voltage_text.value = f"Статус авто: {status}"
