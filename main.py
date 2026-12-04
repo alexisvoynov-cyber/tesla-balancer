@@ -20,7 +20,7 @@ class TeslaBalancerApp:
         self.live_v = None
         self.live_a = None
 
-        self.v_min, self.v_max, self.v_step = 200, 230, 2
+        self.v_min, self.v_max, self.v_step = 200, 230, 1
         self.a_min, self.a_max = 5, 40
         self.active_chart_name = "Стандарт"
         self.saved_charts = {"Стандарт": self.default_curve()}
@@ -58,10 +58,9 @@ class TeslaBalancerApp:
         self.chart_open_btn = ft.Button(content="ГРАФИК: Стандарт", icon=ft.Icons.SHOW_CHART, bgcolor="#252832", color="#F3F4F6", height=40, expand=True, on_click=self.open_chart_dialog)
         self.nosleep_btn = ft.Button(content="НЕ ЗАСЫПАТЬ: ВЫКЛ", icon=ft.Icons.BEDTIME_OFF, bgcolor="#252832", color="#9CA3AF", height=40, expand=True, on_click=self.toggle_nosleep)
 
-        # Увеличенное окно графика (330 x 290)
         self.chart_w, self.chart_h = 330, 290
         self.chart_layers = ft.Stack(width=self.chart_w, height=self.chart_h)
-        self.chart_info = ft.Text("Рисуйте пальцем (200–228 В → 5–40 А)", size=12, color="#9CA3AF")
+        self.chart_info = ft.Text("Рисуйте пальцем (200–230 В, шаг 1 В → 5–40 А)", size=12, color="#9CA3AF")
         self.chart_name_input = ft.TextField(label="Имя графика", value="Стандарт", dense=True, expand=True, border_color="#2C2F38", focused_border_color="#E82127")
         self.charts_menu = ft.PopupMenuButton(icon=ft.Icons.FOLDER_OPEN, icon_color="#E82127", tooltip="Выбрать график", items=[])
         self.chart_gesture = ft.GestureDetector(
@@ -92,8 +91,8 @@ class TeslaBalancerApp:
         for v in range(self.v_min, self.v_max + 1, self.v_step):
             if v <= 200: c[str(v)] = 5
             elif v <= 206: c[str(v)] = 10
-            elif v == 208: c[str(v)] = 16
-            else: c[str(v)] = min(40, 16 + (v - 208) * 2)
+            elif v == 207: c[str(v)] = 16
+            else: c[str(v)] = min(40, 16 + (v - 207) * 2)
         return c
 
     def open_chart_dialog(self, e):
@@ -140,15 +139,16 @@ class TeslaBalancerApp:
     def reset_curve(self, e):
         self.curve = self.default_curve()
         self.render_chart()
-        self.chart_info.value = "График сброшен (200–228 В → 5–40 А)"
+        self.chart_info.value = "График сброшен (200–230 В, шаг 1 В)"
         self.page.update()
 
     def get_target_amps_from_curve(self, v):
         v_clamped = max(self.v_min, min(self.v_max, int(v)))
         if str(v_clamped) in self.curve:
             return int(self.curve[str(v_clamped)])
-        v_low = v_clamped - (v_clamped % self.v_step)
-        v_high = min(self.v_max, v_low + self.v_step)
+        # На случай старых сохранённых графиков с шагом 2В
+        v_low = v_clamped - 1
+        v_high = v_clamped + 1
         a_low = int(self.curve.get(str(v_low), 10))
         a_high = int(self.curve.get(str(v_high), 16))
         return int(round((a_low + a_high) / 2))
@@ -157,16 +157,16 @@ class TeslaBalancerApp:
         try:
             lx = e.local_position.x if hasattr(e, "local_position") else e.local_x
             ly = e.local_position.y if hasattr(e, "local_position") else e.local_y
-            pad_l, pad_r, pad_t, pad_b = 26, 12, 10, 20
+            pad_l, pad_r, pad_t, pad_b = 26, 14, 10, 20
             usable_w = self.chart_w - pad_l - pad_r
             usable_h = self.chart_h - pad_t - pad_b
             x = max(0.0, min(float(usable_w), float(lx) - pad_l))
             y = max(0.0, min(float(usable_h), float(ly) - pad_t))
             raw_v = self.v_min + (x / usable_w) * (self.v_max - self.v_min)
-            v = max(self.v_min, min(self.v_max, int(round(raw_v / self.v_step) * self.v_step)))
+            v = max(self.v_min, min(self.v_max, int(round(raw_v))))
             a = max(self.a_min, min(self.a_max, int(round(self.a_max - (y / usable_h) * (self.a_max - self.a_min)))))
             self.curve[str(v)] = a
-            self.chart_info.value = f"Выбрано: {v} В  →  {a} А"
+            self.chart_info.value = f"Точка: {v} В  →  {a} А"
             self.render_chart()
             self.page.update()
         except Exception:
@@ -174,32 +174,31 @@ class TeslaBalancerApp:
 
     def render_chart(self):
         controls = []
-        pad_l, pad_r, pad_t, pad_b = 26, 12, 10, 20
+        pad_l, pad_r, pad_t, pad_b = 26, 14, 10, 20
         usable_w = self.chart_w - pad_l - pad_r
         usable_h = self.chart_h - pad_t - pad_b
-        v_labels = (200, 204, 208, 212, 216, 220, 224, 228)
-        a_labels = (5, 10, 13, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40)
+        v_labels = (200, 205, 210, 215, 220, 225, 230)
+        a_labels = (5, 10, 16, 20, 24, 28, 32, 36, 40)
 
-        # Вертикальные линии сетки (шаг 2В) и подписи 200, 204, 208, 212, 216, 220, 224, 228В
-        for v in range(self.v_min, self.v_max + 1, self.v_step):
+        # Вертикальные линии сетки каждые 5В и подписи 200, 205, 210, 215, 220, 225, 230
+        for v in v_labels:
             px = pad_l + ((v - self.v_min) / (self.v_max - self.v_min)) * usable_w
             controls.append(ft.Container(left=px, top=pad_t, width=1, height=usable_h, bgcolor="#232734"))
-            if v in v_labels:
-                txt = f"{v}В" if v == 228 else str(v)
-                controls.append(ft.Text(txt, left=px - 10, top=self.chart_h - 16, size=8, color="#9CA3AF"))
+            txt = f"{v}В" if v == 230 else str(v)
+            controls.append(ft.Text(txt, left=px - 10, top=self.chart_h - 16, size=8, color="#9CA3AF"))
 
-        # Горизонтальные линии сетки и подписи 5..40А
+        # Горизонтальные линии сетки и подписи 5, 10, 16, 20, 24, 28, 32, 36, 40А
         for a in a_labels:
             py = pad_t + usable_h - ((a - self.a_min) / (self.a_max - self.a_min)) * usable_h
             controls.append(ft.Container(left=pad_l, top=py, width=usable_w, height=1, bgcolor="#1E222D"))
             controls.append(ft.Text(f"{a}А", left=2, top=py - 6, size=8, color="#9CA3AF"))
 
-        # Красные точки кривой пользователя
-        for v in range(self.v_min, self.v_max + 1, self.v_step):
-            a = int(self.curve.get(str(v), 16))
+        # Красные узлы кривой пользователя (с шагом 1В от 200 до 230В)
+        for v in range(self.v_min, self.v_max + 1):
+            a = self.get_target_amps_from_curve(v)
             px = pad_l + ((v - self.v_min) / (self.v_max - self.v_min)) * usable_w
             py = pad_t + usable_h - ((a - self.a_min) / (self.a_max - self.a_min)) * usable_h
-            controls.append(ft.Container(left=px - 4, top=py - 4, width=8, height=8, bgcolor="#E82127", border_radius=4))
+            controls.append(ft.Container(left=px - 3, top=py - 3, width=6, height=6, bgcolor="#E82127", border_radius=3))
 
         # Живая голубая точка текущей зарядки авто
         if self.live_v and self.live_a:
