@@ -1,4 +1,4 @@
-import threading, time, json, os, sys, tempfile, requests
+import threading, time, json, os, tempfile, requests
 from datetime import datetime
 import flet as ft
 
@@ -10,7 +10,6 @@ class TeslaBalancerApp:
         self.page.bgcolor = "#0D0E12"
         self.page.padding = ft.Padding.only(left=16, right=16, top=38, bottom=16)
         self.running = False
-        self.init_13a_done = False
         self.profiles = {}
         self.show_kwh = False
         self.last_bat_pct = 0
@@ -31,7 +30,7 @@ class TeslaBalancerApp:
         self.save_btn = ft.IconButton(icon=ft.Icons.SAVE, icon_color="#E82127", tooltip="Сохранить", on_click=self.on_save)
 
         self.min_v_input = ft.TextField(label="Мин. В", value="208", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
-        self.start_a_input = ft.TextField(label="Старт А", value="13", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
+        self.start_a_input = ft.TextField(label="База А", value="16", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
         self.max_a_input = ft.TextField(label="Макс. А", value="32", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
         self.delay_input = ft.TextField(label="Шаг (с)", value="10", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
 
@@ -138,20 +137,24 @@ class TeslaBalancerApp:
             try: delay = max(3, int(self.delay_input.value))
             except ValueError: delay, self.delay_input.value = 10, "10"
             self.save_to_disk(notify=False)
-            self.running, self.init_13a_done = True, False
+            self.running = True
             self.toggle_btn.content, self.toggle_btn.icon, self.toggle_btn.bgcolor = "ОТКЛЮЧИТЬ ЗАЩИТУ", ft.Icons.STOP, "#374151"
             self.status_text.value, self.status_text.color = f"Статус: Защита активна (шаг {delay}с)", "#22C55E"
             self.page.update()
             threading.Thread(target=self.worker_loop, daemon=True).start()
         else:
-            self.running, self.init_13a_done = False, False
+            self.running = False
             self.toggle_btn.content, self.toggle_btn.icon, self.toggle_btn.bgcolor = "ВКЛЮЧИТЬ ЗАЩИТУ ПО ТОКУ", ft.Icons.SHIELD, "#E82127"
             self.status_text.value, self.status_text.color = "Статус: Защита отключена", "#9CA3AF"
             self.page.update()
 
+    def set_amps(self, url, hdr, amps, reason):
+        requests.post(url, headers=hdr, params={"amps": amps}, timeout=10)
+        self.add_log(f"{reason} -> Ток {amps}А")
+
     def worker_loop(self):
         token, vin = self.token_input.value.strip(), self.vin_input.value.strip().upper()
-        min_v, start_a, max_a = int(self.min_v_input.value), int(self.start_a_input.value), int(self.max_a_input.value)
+        min_v, base_a, max_a = int(self.min_v_input.value), int(self.start_a_input.value), int(self.max_a_input.value)
         try: delay = max(3, int(self.delay_input.value))
         except ValueError: delay = 10
         host = "https://" + "api." + "tessie.com"
@@ -167,40 +170,52 @@ class TeslaBalancerApp:
                 self.last_status = status
                 self.last_bat_pct = st.get("battery_level", 0)
                 self.last_time_left = st.get("time_to_full_charge", 0)
-                # Расчёт энергии в кВт·ч (если API отдаёт energy_remaining, берём его, иначе оцениваем по 75 кВт·ч)
                 self.last_bat_kwh = st.get("energy_remaining") or (self.last_bat_pct * 0.75)
                 self.render_bat_bar()
 
                 if status != "Charging":
-                    self.init_13a_done = False
                     self.voltage_text.value = f"Статус авто: {status}"
                     self.add_log(f"Ждем зарядку ({status})...")
                 else:
                     v = st.get("charger_voltage", 0)
                     cur_a = st.get("charge_current_request", 5)
                     eff_max = min(max_a, st.get("charge_current_request_max", max_a))
+                    hold_a = min(base_a, eff_max)  # 16А минимум при 207В
                     self.voltage_text.value = f"Напряжение: {v} В  •  Ток: {cur_a} А"
-                    if not self.init_13a_done:
-                        ia = min(start_a, eff_max)
-                        if cur_a != ia:
-                            requests.post(c_url, headers=hdr, params={"amps": ia}, timeout=10)
-                            self.add_log(f"Старт: ставим {ia}А (было {cur_a}А)...")
-                        else: self.add_log(f"Старт на {ia}А ({v}В)")
-                        self.init_13a_done = True
-                    elif v >= min_v:
-                        if cur_a < eff_max:
-                            na = cur_a + 1
-                            requests.post(c_url, headers=hdr, params={"amps": na}, timeout=10)
-                            self.add_log(f"{v}В ≥ {min_v}В -> Ток +1А ({na}А)")
-                        else: self.add_log(f"Макс. ток {eff_max}А ({v}В)")
+
+                    # 1. 200В и ниже -> ставим 5А
+                    if v <= 200:
+                        if cur_a != 5:
+                            self.set_amps(c_url, hdr, 5, f"Критично {v}В ≤ 200В")
+                        else:
+                            self.add_log(f"Критично {v}В: держим минимум 5А")
+
+                    # 2. 201..206В (вкл. 205-206В) -> ставим 10А
+                    elif v <= 206:
+                        target = min(10, eff_max)
+                        if cur_a != target:
+                            self.set_amps(c_url, hdr, target, f"Просадка {v}В (201-206В)")
+                        else:
+                            self.add_log(f"Просадка {v}В: держим {target}А")
+
+                    # 3. 207В -> удерживаем минимум 16А (если было больше — снижаем на 1А до 16А)
                     elif v == min_v - 1:
-                        self.add_log(f"Порог {v}В: рост остановлен ({cur_a}А)")
+                        if cur_a < hold_a:
+                            self.set_amps(c_url, hdr, hold_a, f"Порог {v}В: подъем до базы")
+                        elif cur_a > hold_a:
+                            self.set_amps(c_url, hdr, cur_a - 1, f"Порог {v}В: шаг вниз")
+                        else:
+                            self.add_log(f"Граница {v}В: удерживаем {hold_a}А")
+
+                    # 4. 208В и выше -> стартуем минимум с 16А и пошагово +1А до максимума
                     else:
-                        if cur_a > 5:
-                            na = cur_a - 1
-                            requests.post(c_url, headers=hdr, params={"amps": na}, timeout=10)
-                            self.add_log(f"Просадка {v}В -> Ток -1А ({na}А)")
-                        else: self.add_log(f"Мин. ток 5А ({v}В)")
+                        if cur_a < hold_a:
+                            self.set_amps(c_url, hdr, hold_a, f"{v}В ≥ {min_v}В: старт с базы")
+                        elif cur_a < eff_max:
+                            self.set_amps(c_url, hdr, cur_a + 1, f"{v}В ≥ {min_v}В: шаг +1А")
+                        else:
+                            self.add_log(f"Максимум {eff_max}А при {v}В")
+
                 self.page.update()
             except Exception as ex:
                 self.add_log(f"Сбой: {str(ex)[:50]}")
