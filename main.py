@@ -13,7 +13,6 @@ class TeslaBalancerApp:
         self.init_13a_done = False
         self.profiles = {}
 
-        # Путь к системной папке приложения Android (определяется автоматически)
         app_dir = os.path.dirname(tempfile.gettempdir())
         self.db_file = os.path.join(app_dir, "tesla_profiles.json")
 
@@ -40,7 +39,6 @@ class TeslaBalancerApp:
 
         self.page.add(header, card1, card2, ft.Text("ЖУРНАЛ РАБОТЫ", size=11, weight=ft.FontWeight.BOLD, color="#9CA3AF"), ft.Container(content=self.log_view, bgcolor="#16181F", border_radius=14, padding=10, expand=True))
         self.load_from_disk()
-
     def refresh_menu(self):
         if not self.profiles:
             self.menu_btn.items = [ft.PopupMenuItem(content="Нет сохранённых")]
@@ -79,12 +77,9 @@ class TeslaBalancerApp:
                 self.profiles[v] = t
                 self.refresh_menu()
             data = {
-                "profiles": self.profiles,
-                "t": t, "v": v,
-                "mv": self.min_v_input.value.strip(),
-                "sa": self.start_a_input.value.strip(),
-                "ma": self.max_a_input.value.strip(),
-                "dl": self.delay_input.value.strip(),
+                "profiles": self.profiles, "t": t, "v": v,
+                "mv": self.min_v_input.value.strip(), "sa": self.start_a_input.value.strip(),
+                "ma": self.max_a_input.value.strip(), "dl": self.delay_input.value.strip(),
             }
             os.makedirs(os.path.dirname(self.db_file), exist_ok=True)
             with open(self.db_file, "w", encoding="utf-8") as f:
@@ -165,16 +160,17 @@ class TeslaBalancerApp:
                         else: self.add_log(f"Макс. ток {eff_max}А ({v}В)")
                     elif v == min_v - 1:
                         self.add_log(f"Порог {v}В: рост остановлен ({cur_a}А)")
-else:
-if cur_a > 5:
-na = cur_a - 1
-requests.post(c_url, headers=hdr, params={"amps": na}, timeout=10)
-self.add_log(f"Просадка {v}В -> Ток -1А ({na}А)")
-else: self.add_log(f"Мин. ток 5А ({v}В)")
-self.page.update()
-except Exception as ex:
-self.add_log(f"Сбой: {str(ex)[:50]}")
-for _ in range(delay):
-if not self.running: break
-time.sleep(1)
+                    else:
+                        if cur_a > 5:
+                            na = cur_a - 1
+                            requests.post(c_url, headers=hdr, params={"amps": na}, timeout=10)
+                            self.add_log(f"Просадка {v}В -> Ток -1А ({na}А)")
+                        else: self.add_log(f"Мин. ток 5А ({v}В)")
+                self.page.update()
+            except Exception as ex:
+                self.add_log(f"Сбой: {str(ex)[:50]}")
+            for _ in range(delay):
+                if not self.running: break
+                time.sleep(1)
+
 ft.run(TeslaBalancerApp)
