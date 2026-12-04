@@ -1,6 +1,5 @@
 import threading
 import time
-import json
 import requests
 from datetime import datetime
 import flet as ft
@@ -8,84 +7,165 @@ import flet as ft
 class TeslaBalancerApp:
     def __init__(self, page: ft.Page):
         self.page = page
-        self.page.title = "Tesla Voltage Balancer"
+        self.page.title = "Tesla Charge Guard"
         self.page.theme_mode = ft.ThemeMode.DARK
-        self.page.padding = 20
+        self.page.bgcolor = "#0D0E12"
+        self.page.padding = ft.Padding.only(left=16, right=16, top=38, bottom=16)
         self.running = False
         self.init_13a_done = False
+
+        # Фирменный логотип Tesla в шапке
+        tesla_logo = ft.Container(
+            content=ft.Text("T", size=26, weight=ft.FontWeight.W_900, color=ft.Colors.WHITE),
+            width=46,
+            height=46,
+            bgcolor="#E82127",
+            border_radius=12,
+            alignment=ft.Alignment(0, 0),
+        )
+        header = ft.Row(
+            controls=[
+                tesla_logo,
+                ft.Column(
+                    controls=[
+                        ft.Text("T E S L A", size=20, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+                        ft.Text("ЗАЩИТА ЗАРЯДКИ ПО ТОКУ", size=11, weight=ft.FontWeight.BOLD, color="#E82127"),
+                    ],
+                    spacing=1,
+                ),
+            ],
+            spacing=12,
+        )
 
         self.token_input = ft.TextField(
             label="Tessie Access Token",
             password=True,
             can_reveal_password=True,
+            border_color="#2C2F38",
+            focused_border_color="#E82127",
+            bgcolor="#16181F",
+            dense=True,
         )
         self.vin_input = ft.TextField(
             label="VIN автомобиля",
+            border_color="#2C2F38",
+            focused_border_color="#E82127",
+            bgcolor="#16181F",
+            dense=True,
+            expand=True,
         )
-        self.min_v_input = ft.TextField(label="Мин. В (≥)", value="208", width=100)
-        self.start_a_input = ft.TextField(label="Старт (А)", value="13", width=100)
-        self.max_a_input = ft.TextField(label="Макс. ток (А)", value="32", width=110)
 
-        self.status_text = ft.Text("Статус: Остановлено", size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.RED_400)
-        self.voltage_text = ft.Text("Напряжение: — В | Ток: — А", size=16)
+        # Кнопка явного сохранения Token, VIN и настроек
+        self.save_btn = ft.IconButton(
+            icon=ft.Icons.SAVE,
+            icon_color="#E82127",
+            tooltip="Сохранить настройки",
+            on_click=self.on_save_click,
+        )
+
+        self.min_v_input = ft.TextField(label="Мин. В", value="208", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
+        self.start_a_input = ft.TextField(label="Старт А", value="13", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
+        self.max_a_input = ft.TextField(label="Макс. А", value="32", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
+        self.delay_input = ft.TextField(label="Шаг (с)", value="10", border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True, expand=True)
+
+        self.status_text = ft.Text("Статус: Защита отключена", size=16, weight=ft.FontWeight.BOLD, color="#9CA3AF")
+        self.voltage_text = ft.Text("Напряжение: — В  •  Ток: — А", size=15, weight=ft.FontWeight.BOLD, color="#38BDF8")
         
-        self.log_view = ft.ListView(expand=True, spacing=5, auto_scroll=True)
+        self.log_view = ft.ListView(expand=True, spacing=4, auto_scroll=True)
         
         self.toggle_btn = ft.Button(
-            content="ЗАПУСТИТЬ БАЛАНСИРОВКУ",
-            icon=ft.Icons.PLAY_ARROW,
-            bgcolor=ft.Colors.GREEN_700,
+            content="ВКЛЮЧИТЬ ЗАЩИТУ ПО ТОКУ",
+            icon=ft.Icons.SHIELD,
+            bgcolor="#E82127",
             color=ft.Colors.WHITE,
             height=50,
-            width=350,
-            on_click=self.toggle_service
+            width=360,
+            on_click=self.toggle_service,
+        )
+
+        # Карточка настроек
+        settings_card = ft.Container(
+            content=ft.Column(
+                controls=[
+                    self.token_input,
+                    ft.Row([self.vin_input, self.save_btn], spacing=4),
+                    ft.Row([self.min_v_input, self.start_a_input, self.max_a_input, self.delay_input], spacing=6),
+                ],
+                spacing=10,
+            ),
+            bgcolor="#16181F",
+            border_radius=14,
+            padding=12,
+        )
+
+        # Карточка управления и статуса
+        control_card = ft.Container(
+            content=ft.Column(
+                controls=[
+                    self.status_text,
+                    self.voltage_text,
+                    self.toggle_btn,
+                ],
+                spacing=8,
+            ),
+            bgcolor="#16181F",
+            border_radius=14,
+            padding=12,
         )
 
         self.page.add(
-            ft.Text("Tesla Балансировщик (S24)", size=22, weight=ft.FontWeight.BOLD),
-            self.token_input,
-            self.vin_input,
-            ft.Row([self.min_v_input, self.start_a_input, self.max_a_input], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-            ft.Divider(),
-            self.status_text,
-            self.voltage_text,
-            self.toggle_btn,
-            ft.Text("Журнал работы (интервал 10с):", size=14, color=ft.Colors.GREY_400),
-            ft.Container(content=self.log_view, bgcolor=ft.Colors.GREY_900, border_radius=8, padding=10, expand=True)
+            header,
+            settings_card,
+            control_card,
+            ft.Text("ЖУРНАЛ РАБОТЫ", size=11, weight=ft.FontWeight.BOLD, color="#9CA3AF"),
+            ft.Container(content=self.log_view, bgcolor="#16181F", border_radius=14, padding=10, expand=True),
         )
 
-        self.load_saved_data()
+        self.page.run_task(self.load_saved_data)
 
-    def load_saved_data(self):
+    async def load_saved_data(self):
         try:
-            with open("/data/user/0/com.flet.tesla_balancer/files/cfg.json", "r") as f:
-                data = json.load(f)
-                self.token_input.value = data.get("token", "")
-                self.vin_input.value = data.get("vin", "")
-                self.min_v_input.value = data.get("min_v", "208")
-                self.start_a_input.value = data.get("start_a", "13")
-                self.max_a_input.value = data.get("max_a", "32")
-                self.page.update()
+            saved_token = await self.page.shared_preferences.get("tesla_token")
+            saved_vin = await self.page.shared_preferences.get("tesla_vin")
+            saved_min_v = await self.page.shared_preferences.get("tesla_min_v")
+            saved_start_a = await self.page.shared_preferences.get("tesla_start_a")
+            saved_max_a = await self.page.shared_preferences.get("tesla_max_a")
+            saved_delay = await self.page.shared_preferences.get("tesla_delay")
+
+            if saved_token:
+                self.token_input.value = saved_token
+            if saved_vin:
+                self.vin_input.value = saved_vin
+            if saved_min_v:
+                self.min_v_input.value = saved_min_v
+            if saved_start_a:
+                self.start_a_input.value = saved_start_a
+            if saved_max_a:
+                self.max_a_input.value = saved_max_a
+            if saved_delay:
+                self.delay_input.value = saved_delay
+            self.page.update()
         except Exception:
             pass
 
-    def save_data(self):
+    async def save_data_async(self):
         try:
-            data = {
-                "token": self.token_input.value.strip(),
-                "vin": self.vin_input.value.strip().upper(),
-                "min_v": self.min_v_input.value.strip(),
-                "start_a": self.start_a_input.value.strip(),
-                "max_a": self.max_a_input.value.strip(),
-            }
-            with open("/data/user/0/com.flet.tesla_balancer/files/cfg.json", "w") as f:
-                json.dump(data, f)
+            await self.page.shared_preferences.set("tesla_token", self.token_input.value.strip())
+            await self.page.shared_preferences.set("tesla_vin", self.vin_input.value.strip().upper())
+            await self.page.shared_preferences.set("tesla_min_v", self.min_v_input.value.strip())
+            await self.page.shared_preferences.set("tesla_start_a", self.start_a_input.value.strip())
+            await self.page.shared_preferences.set("tesla_max_a", self.max_a_input.value.strip())
+            await self.page.shared_preferences.set("tesla_delay", self.delay_input.value.strip())
         except Exception:
             pass
+
+    def on_save_click(self, e):
+        self.page.run_task(self.save_data_async)
+        self.add_log("Настройки, Token и VIN сохранены!")
 
     def add_log(self, msg):
         now = datetime.now().strftime("%H:%M:%S")
-        self.log_view.controls.append(ft.Text(f"[{now}] {msg}", size=13, font_family="monospace"))
+        self.log_view.controls.append(ft.Text(f"[{now}] {msg}", size=12, font_family="monospace", color="#E5E7EB"))
         if len(self.log_view.controls) > 100:
             self.log_view.controls.pop(0)
         self.page.update()
@@ -96,25 +176,32 @@ class TeslaBalancerApp:
                 self.add_log("Ошибка: заполните Token и VIN!")
                 return
             
-            self.save_data()
+            try:
+                delay_sec = max(3, int(self.delay_input.value))
+            except ValueError:
+                delay_sec = 10
+                self.delay_input.value = "10"
+
+            self.page.run_task(self.save_data_async)
+
             self.running = True
             self.init_13a_done = False
-            self.toggle_btn.content = "ОСТАНОВИТЬ"
+            self.toggle_btn.content = "ОТКЛЮЧИТЬ ЗАЩИТУ"
             self.toggle_btn.icon = ft.Icons.STOP
-            self.toggle_btn.bgcolor = ft.Colors.RED_700
-            self.status_text.value = "Статус: Работает (пауза 10с)"
-            self.status_text.color = ft.Colors.GREEN_400
+            self.toggle_btn.bgcolor = "#374151"
+            self.status_text.value = f"Статус: Защита активна (шаг {delay_sec}с)"
+            self.status_text.color = "#22C55E"
             self.page.update()
             
             threading.Thread(target=self.worker_loop, daemon=True).start()
         else:
             self.running = False
             self.init_13a_done = False
-            self.toggle_btn.content = "ЗАПУСТИТЬ БАЛАНСИРОВКУ"
-            self.toggle_btn.icon = ft.Icons.PLAY_ARROW
-            self.toggle_btn.bgcolor = ft.Colors.GREEN_700
-            self.status_text.value = "Статус: Остановлено"
-            self.status_text.color = ft.Colors.RED_400
+            self.toggle_btn.content = "ВКЛЮЧИТЬ ЗАЩИТУ ПО ТОКУ"
+            self.toggle_btn.icon = ft.Icons.SHIELD
+            self.toggle_btn.bgcolor = "#E82127"
+            self.status_text.value = "Статус: Защита отключена"
+            self.status_text.color = "#9CA3AF"
             self.page.update()
 
     def worker_loop(self):
@@ -123,6 +210,11 @@ class TeslaBalancerApp:
         target_min_v = int(self.min_v_input.value)
         start_amps = int(self.start_a_input.value)
         max_a_limit = int(self.max_a_input.value)
+        
+        try:
+            delay_sec = max(3, int(self.delay_input.value))
+        except ValueError:
+            delay_sec = 10
         
         host = "https://" + "api." + "tessie.com"
         state_url = f"{host}/{vin}/state"
@@ -146,43 +238,9 @@ class TeslaBalancerApp:
                     car_max = state.get("charge_current_request_max", max_a_limit)
                     eff_max = min(max_a_limit, car_max)
 
-                    self.voltage_text.value = f"Напряжение: {v} В | Ток: {cur_a} А"
+                    self.voltage_text.value = f"Напряжение: {v} В  •  Ток: {cur_a} А"
 
                     if not self.init_13a_done:
                         init_a = min(start_amps, eff_max)
                         if cur_a != init_a:
                             requests.post(cmd_url, headers=headers, params={"amps": init_a}, timeout=10)
-                            self.add_log(f"Старт: ставим начальный ток {init_a}А (было {cur_a}А)...")
-                        else:
-                            self.add_log(f"Старт на {init_a}А, напряжение {v}В")
-                        self.init_13a_done = True
-
-                    elif v >= target_min_v:
-                        if cur_a < eff_max:
-                            new_a = cur_a + 1
-                            requests.post(cmd_url, headers=headers, params={"amps": new_a}, timeout=10)
-                            self.add_log(f"{v}В ≥ {target_min_v}В -> Ток +1А ({new_a}А)")
-                        else:
-                            self.add_log(f"Достигнут макс. ток {eff_max}А ({v}В)")
-
-                    elif v == target_min_v - 1:
-                        self.add_log(f"Порог {v}В: рост остановлен, держим {cur_a}А")
-
-                    else:
-                        if cur_a > 5:
-                            new_a = cur_a - 1
-                            requests.post(cmd_url, headers=headers, params={"amps": new_a}, timeout=10)
-                            self.add_log(f"Просадка {v}В < 207В -> Ток -1А ({new_a}А)")
-                        else:
-                            self.add_log(f"Мин. ток 5А, напряжение {v}В")
-
-                self.page.update()
-            except Exception as ex:
-                self.add_log(f"Сбой: {str(ex)[:60]}")
-
-            for _ in range(10):
-                if not self.running:
-                    break
-                time.sleep(1)
-
-ft.run(TeslaBalancerApp)
