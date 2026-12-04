@@ -10,6 +10,7 @@ class TeslaBalancerApp:
         self.page.bgcolor = "#0D0E12"
         self.page.padding = ft.Padding.only(left=16, right=16, top=38, bottom=16)
         self.running = False
+        self.no_sleep = False
         self.profiles = {}
         self.show_kwh = False
         self.last_bat_pct = 0
@@ -45,20 +46,50 @@ class TeslaBalancerApp:
         self.status_text = ft.Text("Статус: Защита отключена", size=15, weight=ft.FontWeight.BOLD, color="#9CA3AF")
         self.voltage_text = ft.Text("Напряжение: — В  •  Ток: — А", size=15, weight=ft.FontWeight.BOLD, color="#38BDF8")
         self.log_view = ft.ListView(expand=True, spacing=4, auto_scroll=True)
+
         self.toggle_btn = ft.Button(content="ВКЛЮЧИТЬ ЗАЩИТУ ПО ТОКУ", icon=ft.Icons.SHIELD, bgcolor="#E82127", color=ft.Colors.WHITE, height=48, width=360, on_click=self.toggle_service)
+        self.nosleep_btn = ft.Button(content="НЕ ЗАСЫПАТЬ: ВЫКЛ", icon=ft.Icons.BEDTIME_OFF, bgcolor="#252832", color="#9CA3AF", height=42, width=360, on_click=self.toggle_nosleep)
 
         card1 = ft.Container(content=ft.Column([self.token_input, ft.Row([self.vin_input, self.menu_btn, self.save_btn], spacing=2), ft.Row([self.min_v_input, self.start_a_input, self.max_a_input, self.delay_input], spacing=6)], spacing=8), bgcolor="#16181F", border_radius=14, padding=12)
-        card2 = ft.Container(content=ft.Column([self.bat_box, self.status_text, self.voltage_text, self.toggle_btn], spacing=8), bgcolor="#16181F", border_radius=14, padding=12)
+        card2 = ft.Container(content=ft.Column([self.bat_box, self.status_text, self.voltage_text, self.toggle_btn, self.nosleep_btn], spacing=8), bgcolor="#16181F", border_radius=14, padding=12)
 
         self.page.add(header, card1, card2, ft.Text("ЖУРНАЛ РАБОТЫ", size=11, weight=ft.FontWeight.BOLD, color="#9CA3AF"), ft.Container(content=self.log_view, bgcolor="#16181F", border_radius=14, padding=10, expand=True))
         self.load_from_disk()
     def exit_app(self, e):
         self.running = False
+        self.apply_nosleep(False)
         try:
             self.page.window.close()
         except Exception:
             pass
         os._exit(0)
+
+    def apply_nosleep(self, enable):
+        self.no_sleep = enable
+        try:
+            self.page.window.prevent_close = enable
+            if hasattr(self.page, "keep_screen_on"):
+                self.page.keep_screen_on = enable
+        except Exception:
+            pass
+        if enable:
+            self.nosleep_btn.content = "НЕ ЗАСЫПАТЬ: ВКЛ (ЭКРАН АКТИВЕН)"
+            self.nosleep_btn.icon = ft.Icons.VISIBILITY
+            self.nosleep_btn.bgcolor = "#1E3A8A"
+            self.nosleep_btn.color = "#93C5FD"
+            self.page.bgcolor = "#050507"
+        else:
+            self.nosleep_btn.content = "НЕ ЗАСЫПАТЬ: ВЫКЛ"
+            self.nosleep_btn.icon = ft.Icons.BEDTIME_OFF
+            self.nosleep_btn.bgcolor = "#252832"
+            self.nosleep_btn.color = "#9CA3AF"
+            self.page.bgcolor = "#0D0E12"
+
+    def toggle_nosleep(self, e):
+        new_state = not self.no_sleep
+        self.apply_nosleep(new_state)
+        self.add_log("Режим «Не засыпать» ВКЛЮЧЕН" if new_state else "Режим «Не засыпать» ВЫКЛЮЧЕН")
+        self.page.update()
 
     def toggle_bat_unit(self, e):
         self.show_kwh = not self.show_kwh
@@ -159,11 +190,13 @@ class TeslaBalancerApp:
         except ValueError: delay = 10
         host = "https://" + "api." + "tessie.com"
         s_url, c_url = f"{host}/{vin}/state", f"{host}/{vin}/command/set_charging_amps"
-        hdr = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        hdr = {"Authorization": f"Bearer {token}", "Accept": "application/json", "Connection": "keep-alive"}
+        session = requests.Session()
 
         while self.running:
             try:
-                r = requests.get(s_url, headers=hdr, timeout=10)
+                self.page.update()
+                r = session.get(s_url, headers=hdr, timeout=10)
                 r.raise_for_status()
                 st = r.json().get("charge_state", {})
                 status = st.get("charging_state", "Unknown")
@@ -180,25 +213,20 @@ class TeslaBalancerApp:
                     v = st.get("charger_voltage", 0)
                     cur_a = st.get("charge_current_request", 5)
                     eff_max = min(max_a, st.get("charge_current_request_max", max_a))
-                    hold_a = min(base_a, eff_max)  # 16А минимум при 207В
+                    hold_a = min(base_a, eff_max)
                     self.voltage_text.value = f"Напряжение: {v} В  •  Ток: {cur_a} А"
 
-                    # 1. 200В и ниже -> ставим 5А
                     if v <= 200:
                         if cur_a != 5:
                             self.set_amps(c_url, hdr, 5, f"Критично {v}В ≤ 200В")
                         else:
                             self.add_log(f"Критично {v}В: держим минимум 5А")
-
-                    # 2. 201..206В (вкл. 205-206В) -> ставим 10А
                     elif v <= 206:
                         target = min(10, eff_max)
                         if cur_a != target:
                             self.set_amps(c_url, hdr, target, f"Просадка {v}В (201-206В)")
                         else:
                             self.add_log(f"Просадка {v}В: держим {target}А")
-
-                    # 3. 207В -> удерживаем минимум 16А (если было больше — снижаем на 1А до 16А)
                     elif v == min_v - 1:
                         if cur_a < hold_a:
                             self.set_amps(c_url, hdr, hold_a, f"Порог {v}В: подъем до базы")
@@ -206,8 +234,6 @@ class TeslaBalancerApp:
                             self.set_amps(c_url, hdr, cur_a - 1, f"Порог {v}В: шаг вниз")
                         else:
                             self.add_log(f"Граница {v}В: удерживаем {hold_a}А")
-
-                    # 4. 208В и выше -> стартуем минимум с 16А и пошагово +1А до максимума
                     else:
                         if cur_a < hold_a:
                             self.set_amps(c_url, hdr, hold_a, f"{v}В ≥ {min_v}В: старт с базы")
@@ -218,7 +244,8 @@ class TeslaBalancerApp:
 
                 self.page.update()
             except Exception as ex:
-                self.add_log(f"Сбой: {str(ex)[:50]}")
+                session = requests.Session()
+                self.add_log(f"Переподключение: {str(ex)[:40]}")
             for _ in range(delay):
                 if not self.running: break
                 time.sleep(1)
