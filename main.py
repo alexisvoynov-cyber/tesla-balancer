@@ -41,7 +41,6 @@ class TeslaBalancerApp:
         self.max_a_input = ft.TextField(label="Макс. А", value="40", width=76, border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True)
         self.delay_input = ft.TextField(label="Шаг (с)", value="10", width=76, border_color="#2C2F38", focused_border_color="#E82127", bgcolor="#16181F", dense=True)
 
-        # Компоновка верхней карточки: слева Token и VIN одинаковой ширины, посередине Save и ▼, справа Макс. А над Шаг (с)
         left_inputs = ft.Column([self.token_input, self.vin_input], spacing=8, expand=True)
         mid_actions = ft.Column([self.save_btn, self.menu_btn], spacing=4, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
         right_params = ft.Column([self.max_a_input, self.delay_input], spacing=8)
@@ -59,9 +58,10 @@ class TeslaBalancerApp:
         self.chart_open_btn = ft.Button(content="ГРАФИК: Стандарт", icon=ft.Icons.SHOW_CHART, bgcolor="#252832", color="#F3F4F6", height=40, expand=True, on_click=self.open_chart_dialog)
         self.nosleep_btn = ft.Button(content="НЕ ЗАСЫПАТЬ: ВЫКЛ", icon=ft.Icons.BEDTIME_OFF, bgcolor="#252832", color="#9CA3AF", height=40, expand=True, on_click=self.toggle_nosleep)
 
-        self.chart_w, self.chart_h = 296, 180
+        # Увеличенное окно графика (330 x 290)
+        self.chart_w, self.chart_h = 330, 290
         self.chart_layers = ft.Stack(width=self.chart_w, height=self.chart_h)
-        self.chart_info = ft.Text("Рисуйте пальцем (200–230 В, шаг 2 В → 5–40 А)", size=11, color="#9CA3AF")
+        self.chart_info = ft.Text("Рисуйте пальцем (200–228 В → 5–40 А)", size=12, color="#9CA3AF")
         self.chart_name_input = ft.TextField(label="Имя графика", value="Стандарт", dense=True, expand=True, border_color="#2C2F38", focused_border_color="#E82127")
         self.charts_menu = ft.PopupMenuButton(icon=ft.Icons.FOLDER_OPEN, icon_color="#E82127", tooltip="Выбрать график", items=[])
         self.chart_gesture = ft.GestureDetector(
@@ -69,6 +69,7 @@ class TeslaBalancerApp:
             on_pan_start=self.on_draw, on_pan_update=self.on_draw, on_tap_down=self.on_draw,
         )
         self.chart_dialog = ft.AlertDialog(
+            inset_padding=ft.Padding.all(8),
             title=ft.Text("График тока от напряжения", size=16, weight=ft.FontWeight.BOLD),
             content=ft.Column([
                 ft.Row([self.chart_name_input, self.charts_menu, ft.IconButton(icon=ft.Icons.SAVE, icon_color="#E82127", tooltip="Сохранить график", on_click=self.save_named_chart)], spacing=4),
@@ -139,7 +140,7 @@ class TeslaBalancerApp:
     def reset_curve(self, e):
         self.curve = self.default_curve()
         self.render_chart()
-        self.chart_info.value = "График сброшен (200–230 В → 5–40 А)"
+        self.chart_info.value = "График сброшен (200–228 В → 5–40 А)"
         self.page.update()
 
     def get_target_amps_from_curve(self, v):
@@ -156,13 +157,16 @@ class TeslaBalancerApp:
         try:
             lx = e.local_position.x if hasattr(e, "local_position") else e.local_x
             ly = e.local_position.y if hasattr(e, "local_position") else e.local_y
-            x = max(0.0, min(float(self.chart_w), float(lx)))
-            y = max(0.0, min(float(self.chart_h), float(ly)))
-            raw_v = self.v_min + (x / self.chart_w) * (self.v_max - self.v_min)
+            pad_l, pad_r, pad_t, pad_b = 26, 12, 10, 20
+            usable_w = self.chart_w - pad_l - pad_r
+            usable_h = self.chart_h - pad_t - pad_b
+            x = max(0.0, min(float(usable_w), float(lx) - pad_l))
+            y = max(0.0, min(float(usable_h), float(ly) - pad_t))
+            raw_v = self.v_min + (x / usable_w) * (self.v_max - self.v_min)
             v = max(self.v_min, min(self.v_max, int(round(raw_v / self.v_step) * self.v_step)))
-            a = max(self.a_min, min(self.a_max, int(round(self.a_max - (y / self.chart_h) * (self.a_max - self.a_min)))))
+            a = max(self.a_min, min(self.a_max, int(round(self.a_max - (y / usable_h) * (self.a_max - self.a_min)))))
             self.curve[str(v)] = a
-            self.chart_info.value = f"Точка: {v} В  →  {a} А"
+            self.chart_info.value = f"Выбрано: {v} В  →  {a} А"
             self.render_chart()
             self.page.update()
         except Exception:
@@ -170,29 +174,41 @@ class TeslaBalancerApp:
 
     def render_chart(self):
         controls = []
-        pad_x = 12
-        usable_w = self.chart_w - pad_x * 2
+        pad_l, pad_r, pad_t, pad_b = 26, 12, 10, 20
+        usable_w = self.chart_w - pad_l - pad_r
+        usable_h = self.chart_h - pad_t - pad_b
+        v_labels = (200, 204, 208, 212, 216, 220, 224, 228)
+        a_labels = (5, 10, 13, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40)
+
+        # Вертикальные линии сетки (шаг 2В) и подписи 200, 204, 208, 212, 216, 220, 224, 228В
         for v in range(self.v_min, self.v_max + 1, self.v_step):
-            px = ((v - self.v_min) / (self.v_max - self.v_min)) * usable_w + pad_x
-            controls.append(ft.Container(left=px, top=0, width=1, height=self.chart_h, bgcolor="#232734"))
-            if v in (200, 204, 208, 212, 216, 220, 224, 230):
-                lbl = str(v) if v in (200, 230) else str(v)[1:]
-                controls.append(ft.Text(lbl, left=px - 7, top=self.chart_h - 14, size=8, color="#9CA3AF"))
-        for a in (5, 16, 28, 40):
-            py = self.chart_h - ((a - self.a_min) / (self.a_max - self.a_min)) * (self.chart_h - 24) - 18
-            controls.append(ft.Container(left=0, top=py, width=self.chart_w, height=1, bgcolor="#232734"))
-            controls.append(ft.Text(f"{a}А", left=2, top=py - 11, size=8, color="#6B7280"))
+            px = pad_l + ((v - self.v_min) / (self.v_max - self.v_min)) * usable_w
+            controls.append(ft.Container(left=px, top=pad_t, width=1, height=usable_h, bgcolor="#232734"))
+            if v in v_labels:
+                txt = f"{v}В" if v == 228 else str(v)
+                controls.append(ft.Text(txt, left=px - 10, top=self.chart_h - 16, size=8, color="#9CA3AF"))
+
+        # Горизонтальные линии сетки и подписи 5..40А
+        for a in a_labels:
+            py = pad_t + usable_h - ((a - self.a_min) / (self.a_max - self.a_min)) * usable_h
+            controls.append(ft.Container(left=pad_l, top=py, width=usable_w, height=1, bgcolor="#1E222D"))
+            controls.append(ft.Text(f"{a}А", left=2, top=py - 6, size=8, color="#9CA3AF"))
+
+        # Красные точки кривой пользователя
         for v in range(self.v_min, self.v_max + 1, self.v_step):
             a = int(self.curve.get(str(v), 16))
-            px = ((v - self.v_min) / (self.v_max - self.v_min)) * usable_w + pad_x
-            py = self.chart_h - ((a - self.a_min) / (self.a_max - self.a_min)) * (self.chart_h - 24) - 18
+            px = pad_l + ((v - self.v_min) / (self.v_max - self.v_min)) * usable_w
+            py = pad_t + usable_h - ((a - self.a_min) / (self.a_max - self.a_min)) * usable_h
             controls.append(ft.Container(left=px - 4, top=py - 4, width=8, height=8, bgcolor="#E82127", border_radius=4))
+
+        # Живая голубая точка текущей зарядки авто
         if self.live_v and self.live_a:
             lv = max(self.v_min, min(self.v_max, self.live_v))
             la = max(self.a_min, min(self.a_max, self.live_a))
-            lx = ((lv - self.v_min) / (self.v_max - self.v_min)) * usable_w + pad_x
-            ly = self.chart_h - ((la - self.a_min) / (self.a_max - self.a_min)) * (self.chart_h - 24) - 18
+            lx = pad_l + ((lv - self.v_min) / (self.v_max - self.v_min)) * usable_w
+            ly = pad_t + usable_h - ((la - self.a_min) / (self.a_max - self.a_min)) * usable_h
             controls.append(ft.Container(left=lx - 6, top=ly - 6, width=12, height=12, bgcolor="#38BDF8", border_radius=6))
+
         self.chart_layers.controls = controls
     def exit_app(self, e):
         self.running = False
